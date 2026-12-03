@@ -39,13 +39,15 @@ describe("game UI has no decision engine besides the SNN", () => {
     }
   });
 
-  it("performs network requests only in the SNN backend client (POST /think for moves, POST /reward post-move only)", () => {
+  it("performs network requests only in the SNN backend client (/think, /reward, /game_end, /abort_game)", () => {
     const callers = code.filter(({ text }) => /\bfetch\(/.test(text));
     expect(callers.map(({ f }) => f.replace(SRC, "").replace(/\\/g, "/"))).toEqual(["/lib/fly/client.ts"]);
     const client = callers[0].text;
     expect(client).toContain("`${API_BASE}/think`");
     expect(client).toContain("`${API_BASE}/reward`");
-    expect(client.match(/method: "POST"/g)).toHaveLength(2);
+    expect(client).toContain("`${API_BASE}/game_end`");
+    expect(client).toContain("`${API_BASE}/abort_game`");
+    expect(client.match(/method: "POST"/g)).toHaveLength(4);
   });
 });
 

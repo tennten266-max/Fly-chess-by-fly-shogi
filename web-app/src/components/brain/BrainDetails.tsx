@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { FlyAtlas, FlyInfo, FlyThinkResult } from "@/lib/fly/telemetry";
+import type { FlyAtlas, FlyInfo, FlyThinkResult, OnlineLearningMeta } from "@/lib/fly/telemetry";
 import { groupTotals, mbonDriveTotals } from "@/lib/fly/telemetry";
 import type { DopamineLedger } from "@/lib/game/dopamine";
 import type { BrainPlayback } from "./BrainCanvas";
@@ -42,15 +42,24 @@ const BASIS_JA: Record<string, string> = {
   only_legal_move: "合法手が 1 つだけ",
 };
 
+export interface OnlineStatusView {
+  meta: OnlineLearningMeta | null;
+  saveStatus: string;
+  saving: boolean;
+  gameSynapsesChanged: number;
+  gameMeanAbsDelta: number;
+}
+
 export interface BrainDetailsProps {
   brain: BrainState;
   dopamine: DopamineLedger;
+  online: OnlineStatusView;
   atlas: FlyAtlas | null;
   info: FlyInfo | null;
   backendError: string | null;
 }
 
-export function BrainStatusLine({ brain, backendError, atlas }: Omit<BrainDetailsProps, "info" | "dopamine">) {
+export function BrainStatusLine({ brain, backendError, atlas }: Omit<BrainDetailsProps, "info" | "dopamine" | "online">) {
   const now = useNow(brain.phase === "thinking", 100);
   if (backendError && !atlas) {
     return (
@@ -77,7 +86,7 @@ export function BrainStatusLine({ brain, backendError, atlas }: Omit<BrainDetail
   );
 }
 
-export function BrainDetails({ brain, dopamine, atlas, info, backendError }: BrainDetailsProps) {
+export function BrainDetails({ brain, dopamine, online, atlas, info, backendError }: BrainDetailsProps) {
   const replaying = brain.phase === "replay";
   const now = useNow(replaying);
   const t = brain.result?.telemetry ?? null;
@@ -207,20 +216,54 @@ export function BrainDetails({ brain, dopamine, atlas, info, backendError }: Bra
                 />
               </div>
               <p className={styles.muted}>
-                Fly Chess の着手確定直後に毎回 1 回ドーパミン信号を人工注入し、接続回路（DAN → MBON）での実伝播をシミュレーションしています（人工注入 {dopamine.latest.dopamine.injected_events} 回と、ニューロン自身の発火 DAN {dopamine.latest.dopamine.dan_spikes} / 受容側 {dopamine.latest.dopamine.receptor_spikes} を区別して記録）。
+                Fly Chess の着手確定直後に毎回 1 回ドーパミン信号を人工注入し、接続回路（DAN → MBON）での実伝播と KC→MBON シナプス可塑性（RPE 学習）を実行しています（人工注入 {dopamine.latest.dopamine.injected_events} 回と、ニューロン自身の発火 DAN {dopamine.latest.dopamine.dan_spikes} / 受容側 {dopamine.latest.dopamine.receptor_spikes} を区別して記録）。
               </p>
             </>
           ) : (
             <p className={styles.muted}>
-              Fly Chess が着手すると、その直後にドーパミン信号イベントが 1 回発生し、DAN への人工注入と受容側への実伝播が表示されます。
+              Fly Chess が着手すると、その直後にドーパミン信号イベントが 1 回発生し、DAN への人工注入・受容側への実伝播・KC→MBON シナプス重み更新が実行されます。
+            </p>
+          )}
+        </section>
+      )}
+
+      {(online.meta || info) && (
+        <section className={styles.section} data-testid="online-learning-section">
+          <h3 className={styles.h3}>
+            オンライン学習・永続保存{" "}
+            <span className={styles.muted} data-testid="save-status">
+              （保存状態：{online.saving ? "保存中…" : online.saveStatus}）
+            </span>
+          </h3>
+          {info?.recovered_from_backup && info.recovery_notice && (
+            <p className={`${styles.status} ${styles.statusError}`} data-testid="recovery-notice">
+              {info.recovery_notice}
             </p>
           )}
           <div className={styles.metrics}>
-            <Metric label="学習方式" value={learning.method === "kc-mbon-v2" ? "ドーパミン局所学習" : "L-BFGS-B"} />
-            <Metric label="学習局面 / 更新" value={`${learning.positions} / ${learning.updates}`} />
-            <Metric label="変化したシナプス" value={`${learning.changed_edges.toLocaleString()} / ${learning.plastic_edges.toLocaleString()}`} />
-            {gains && <Metric label="増強 / 抑圧" value={`${gains.potentiated.toLocaleString()} / ${gains.depressed.toLocaleString()}`} />}
+            <Metric label="累計対局数" value={`${online.meta?.games_completed ?? 0} 局`} />
+            <Metric label="累計 Fly 着手数" value={`${online.meta?.fly_moves_total ?? 0} 手`} />
+            <Metric label="累計学習更新" value={`${online.meta?.online_updates ?? 0} 回`} />
+            <Metric
+              label="今回変更されたシナプス"
+              value={
+                online.gameSynapsesChanged > 0
+                  ? `${online.gameSynapsesChanged.toLocaleString()} 個 (平均 |Δ| ${online.gameMeanAbsDelta.toExponential(2)})`
+                  : "0 個"
+              }
+            />
+            <Metric label="読み込み中モデル" value={info?.model ?? "—"} />
+            <Metric
+              label="学習対象シナプス"
+              value={`KC→MBON (${(info?.kc_mbon_plastic_edges ?? learning?.plastic_edges ?? 0).toLocaleString()} 本)`}
+            />
           </div>
+          {online.meta && (
+            <p className={styles.muted}>
+              初期モデル由来: {online.meta.source_model} · 最終保存: {online.meta.last_saved_at}
+              {gains && ` · 全体 増強 ${gains.potentiated.toLocaleString()} / 抑圧 ${gains.depressed.toLocaleString()}`}
+            </p>
+          )}
         </section>
       )}
     </div>

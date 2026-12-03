@@ -2,7 +2,10 @@
 
 /**
  * HTTP client for the Fly Chess backend (scripts/serve_demo.py, proxied at /api/fly/*).
- * This is the ONLY decision-making path for Fly Chess moves. No chess engine is used here.
+ * - POST /think:      SNN-only move decision (no Stockfish).
+ * - POST /reward:     Post-move scalar reward + DAN injection + per-move KC->MBON online plasticity.
+ * - POST /game_end:   Game-end discounted outcome update + atomic model persistence.
+ * - POST /abort_game: Cleanly discard incomplete game traces on mid-game rematch.
  */
 import {
   parseRewardResponse,
@@ -11,6 +14,7 @@ import {
   type FlyAtlas,
   type FlyInfo,
   type FlyThinkResult,
+  type GameEndResult,
 } from "./telemetry";
 
 const API_BASE = "/api/fly";
@@ -38,6 +42,7 @@ export interface ThinkRequest {
   fen: string;
   lastMove: string | null;
   seed: number;
+  gameId: number;
   requestId: string;
 }
 
@@ -48,7 +53,13 @@ export async function requestFlyMove(req: ThinkRequest, signal?: AbortSignal): P
     headers: { "Content-Type": "application/json" },
     cache: "no-store",
     signal,
-    body: JSON.stringify({ fen: req.fen, last_move: req.lastMove, seed: req.seed, request_id: req.requestId }),
+    body: JSON.stringify({
+      fen: req.fen,
+      last_move: req.lastMove,
+      seed: req.seed,
+      game_id: req.gameId,
+      request_id: req.requestId,
+    }),
   });
   const data = (await res.json().catch(() => null)) as unknown;
   if (!res.ok) {
@@ -68,8 +79,8 @@ export interface RewardRequest {
 }
 
 /**
- * Post-move ONLY: requests the scalar external reward and DAN injection simulation
- * for a move Fly Chess has already confirmed on the board.
+ * Post-move ONLY: requests scalar external reward, DAN injection simulation, and
+ * per-move KC->MBON online synaptic update for a confirmed Fly Chess move.
  */
 export async function requestDopamineReward(req: RewardRequest, signal?: AbortSignal): Promise<DopamineEvent> {
   const res = await fetch(`${API_BASE}/reward`, {
@@ -80,6 +91,8 @@ export async function requestDopamineReward(req: RewardRequest, signal?: AbortSi
     body: JSON.stringify({
       event_id: req.eventId,
       request_id: req.eventId,
+      game_id: req.gameId,
+      ply: req.ply,
       fen_before: req.fenBefore,
       move: req.move,
       seed: req.seed,
@@ -91,4 +104,31 @@ export async function requestDopamineReward(req: RewardRequest, signal?: AbortSi
     throw new Error(msg ?? `ドーパミン応答エラー (HTTP ${res.status})`);
   }
   return parseRewardResponse(data, req.eventId, req.gameId, req.ply, performance.now());
+}
+
+export async function notifyGameEnd(req: {
+  gameId: number;
+  outcome: "win" | "loss" | "draw" | "aborted";
+  reason: string;
+}): Promise<GameEndResult> {
+  const res = await fetch(`${API_BASE}/game_end`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    body: JSON.stringify({ game_id: req.gameId, outcome: req.outcome, reason: req.reason }),
+  });
+  const data = (await res.json().catch(() => null)) as GameEndResult & { error?: string };
+  if (!res.ok || data?.error) {
+    throw new Error(data?.error ?? `終局保存エラー (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function notifyAbortGame(gameId: number): Promise<void> {
+  await fetch(`${API_BASE}/abort_game`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    body: JSON.stringify({ game_id: gameId }),
+  }).catch(() => {});
 }

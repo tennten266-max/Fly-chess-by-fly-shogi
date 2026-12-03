@@ -62,8 +62,10 @@ uv run python scripts/prepare_dev_connectome.py
 2 つのプロセスを起動します：
 
 ```sh
-# ターミナル 1: Fly Chess SNN バックエンド（ポート 8765、Stockfish 不使用）
-uv run python scripts/serve_demo.py --model work_dir/lbfgs-training/best.json
+# ターミナル 1: Fly Chess SNN バックエンド（ポート 8765）
+# 初回は best.json 等のシードモデルから work_dir/online-learning/fly_chess_model.json を生成し、
+# 2 回目以降の起動ではオンライン学習済みの fly_chess_model.json を自動で読み込みます。
+uv run python scripts/serve_demo.py
 
 # ターミナル 2: 対局画面（ポート 3000）
 npm --prefix web-app run dev
@@ -84,7 +86,17 @@ npm --prefix web-app run dev
 2. 結果が届くと、記録されたスパイク数を **時間ビン（10 ms × 4）ごとに** 脳マップ上で再生します（補間や装飾的な点滅はありません）。再生が終わってから、その推論で選ばれた手が盤上に指されます。
 3. その後は、観測窓全体の発火数の合計を表示し続けます。
 
-詳細パネルには、ビン別の KC / MBON / DAN 発火数、発火ニューロン数、入力特徴数、MBON 駆動（デコーダの入力）、MBON 読み出しの候補手と確率、どのように手が決まったか（`snn_argmax` か、全合法手が同点のときの `tie_break_lowest_label` か）、学習方式と変化したシナプス数を表示します。対局中はシナプスゲインを固定しており、ドーパミンパルスは与えません。バックエンドに接続できない場合は、その旨のエラーを表示し、代わりのアニメーションは表示しません。
+詳細パネルには、ビン別の KC / MBON / DAN 発火数、発火ニューロン数、入力特徴数、MBON 駆動（デコーダの入力）、MBON 読み出しの候補手と確率、どのように手が決まったか（`snn_argmax` か、全合法手が同点のときの `tie_break_lowest_label` か）、学習方式と変化したシナプス数、およびオンライン学習の状態（累計対局数・累計 Fly 着手数・累計学習更新回数・今回変更された KC→MBON シナプス数・読み込み中モデル・保存状態）を表示します。
+
+### 対局中のオンライン学習と永続保存
+
+Fly Chess が 1 手着手するたびに、着手完了直後にドーパミン信号イベントが 1 回発生し、DAN 刺激シミュレーション（黄色い光の伝播表示）と同時に **KC → MBON シナプスゲインのみ** を局所可塑性則で更新します。終局時には勝敗報酬（win = +1 / loss = -1 / draw = 0）を割引率 γ で対局中の Fly 着手に遡及反映し、モデルを原子的書き込み（一時ファイル → `fsync` → 読み込み検証 → バックアップ作成 → 置換）で永続保存します。
+
+- **保存先**: `work_dir/online-learning/fly_chess_model.json`（バックアップ: `fly_chess_model.backup.json`、学習ログ: `learning_log.jsonl`）
+- **シードモデル保護**: `work_dir/lbfgs-training/best.json` や `final.json` は一切上書きしません。
+- **破損時復旧**: 起動時に `fly_chess_model.json` が破損していた場合は `fly_chess_model.backup.json` から自動復旧し、UI 上に通知します。
+
+バックエンドに接続できない場合は、その旨のエラーを表示し、代わりのアニメーションは表示しません。
 
 ## 学習・評価コマンド
 

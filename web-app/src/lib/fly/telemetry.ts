@@ -44,14 +44,78 @@ export interface GainStats {
   unchanged: number;
 }
 
+export interface OnlineLearningParams {
+  eta_move: number;
+  eta_outcome: number;
+  discount_gamma: number;
+  max_step_delta: number;
+  target: string;
+}
+
+export interface LastGameSummary {
+  game_id: number;
+  outcome: string;
+  reason: string;
+  fly_moves: number;
+  synapses_changed: number;
+  mean_abs_delta: number;
+  max_abs_delta: number;
+}
+
+export interface OnlineLearningMeta {
+  online_version: string;
+  source_model: string;
+  source_sha256: string;
+  games_completed: number;
+  fly_moves_total: number;
+  online_updates: number;
+  last_saved_at: string;
+  params: OnlineLearningParams;
+  last_game?: LastGameSummary | null;
+}
+
+export interface WeightUpdateInfo {
+  applied: boolean;
+  skipped_duplicate: boolean;
+  synapses_changed: number;
+  mean_abs_delta: number;
+  max_abs_delta: number;
+  rpe: number;
+  game_synapses_changed?: number;
+  game_mean_abs_delta?: number;
+  checkpoint_saved?: boolean;
+  save_status?: string;
+}
+
+export interface GameEndResult {
+  game_id: number;
+  outcome: string;
+  reason: string;
+  applied: boolean;
+  fly_moves_in_game?: number;
+  outcome_updates?: number;
+  synapses_changed?: number;
+  mean_abs_delta?: number;
+  max_abs_delta?: number;
+  save?: { saved: boolean; path?: string; saved_at?: string };
+  save_status?: string;
+  online_learning?: OnlineLearningMeta | null;
+}
+
 export interface FlyInfo {
   neurons: number;
   edges: number;
   dan_neurons: number;
+  kc_mbon_plastic_edges?: number;
   dataset: string;
   model: string;
+  loaded_from?: string;
+  recovered_from_backup?: boolean;
+  recovery_notice?: string | null;
+  save_status?: string;
   gain_stats: GainStats;
   learning: FlyLearningInfo;
+  online_learning?: OnlineLearningMeta | null;
 }
 
 export interface FlyCandidate {
@@ -146,6 +210,8 @@ export interface DopamineEvent {
   rewardSource: string;
   triggeredAt: number;
   dopamine: DopaminePropagation;
+  weightUpdate?: WeightUpdateInfo | null;
+  onlineLearning?: OnlineLearningMeta | null;
 }
 
 function fail(msg: string): never {
@@ -247,5 +313,7 @@ export function parseRewardResponse(
     rewardSource: typeof r.reward_source === "string" ? r.reward_source : "Stockfish 19 Lite WASM",
     triggeredAt: now,
     dopamine: d,
+    weightUpdate: (r.weight_update as WeightUpdateInfo | undefined) ?? null,
+    onlineLearning: (r.online_learning as OnlineLearningMeta | undefined) ?? null,
   };
 }

@@ -7,6 +7,40 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use shakmaty::{Chess, Square};
 
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct OnlineLearningParams {
+    pub eta_move: f64,
+    pub eta_outcome: f64,
+    pub discount_gamma: f64,
+    pub max_step_delta: f64,
+    pub target: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct LastGameSummary {
+    pub game_id: u64,
+    pub outcome: String,
+    pub reason: String,
+    pub fly_moves: usize,
+    pub synapses_changed: usize,
+    pub mean_abs_delta: f64,
+    pub max_abs_delta: f64,
+}
+
+#[derive(Deserialize, Serialize, Clone, Debug)]
+pub struct OnlineLearningMeta {
+    pub online_version: String,
+    pub source_model: String,
+    pub source_sha256: String,
+    pub games_completed: usize,
+    pub fly_moves_total: usize,
+    pub online_updates: usize,
+    pub last_saved_at: String,
+    pub params: OnlineLearningParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_game: Option<LastGameSummary>,
+}
+
 #[derive(Deserialize, Serialize, Clone)]
 pub struct Circuit {
     pub version: String,
@@ -35,6 +69,8 @@ pub struct Circuit {
     pub kc_replicas: usize,
     #[serde(default)]
     pub structured_code: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub online_learning: Option<OnlineLearningMeta>,
 }
 
 fn default_steps() -> usize {
