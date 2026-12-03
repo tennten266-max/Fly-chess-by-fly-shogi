@@ -133,26 +133,29 @@
 .promoPiece {
   width: 100%;
   aspect-ratio: 1 / 1;
+  padding: 0;
   border: none;
   background-color: transparent;
   background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-position: center;
   cursor: pointer;
   transition: background-color 0.1s;
 }
 
-.promoPiece:hover {
+.promoPiece:hover:not(:disabled) {
   background-color: #e8e8e8;
 }
 
 .promoClose {
   height: calc(var(--sq) * 0.5);
   border: none;
-  background: #f1f1f1;
+  background-color: #f1f1f1;
   color: #666;
   font-size: calc(var(--sq) * 0.22);
   cursor: pointer;
 }
 
-.promoClose:hover {
-  background: #e0e0e0;
+.promoClose:hover:not(:disabled) {
+  background-color: #e0e0e0;
 }

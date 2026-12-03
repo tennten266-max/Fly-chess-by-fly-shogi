@@ -28,7 +28,7 @@ body {
 button {
   font: inherit;
   border: 0;
-  background: transparent;
+  background-color: transparent;
   color: var(--muted);
   cursor: pointer;
 }
@@ -40,7 +40,7 @@ button:disabled {
 
 button:hover:not(:disabled) {
   color: var(--ink);
-  background: #ffffff08;
+  background-color: #ffffff08;
 }
 
 button:focus-visible {
