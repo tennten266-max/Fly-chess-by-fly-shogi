@@ -4,7 +4,14 @@
  * HTTP client for the Fly Chess backend (scripts/serve_demo.py, proxied at /api/fly/*).
  * This is the ONLY decision-making path for Fly Chess moves. No chess engine is used here.
  */
-import { parseThinkResponse, type FlyAtlas, type FlyInfo, type FlyThinkResult } from "./telemetry";
+import {
+  parseRewardResponse,
+  parseThinkResponse,
+  type DopamineEvent,
+  type FlyAtlas,
+  type FlyInfo,
+  type FlyThinkResult,
+} from "./telemetry";
 
 const API_BASE = "/api/fly";
 
@@ -49,4 +56,39 @@ export async function requestFlyMove(req: ThinkRequest, signal?: AbortSignal): P
     throw new Error(msg ?? `バックエンド応答エラー (HTTP ${res.status})`);
   }
   return parseThinkResponse(data, req.requestId);
+}
+
+export interface RewardRequest {
+  eventId: string;
+  gameId: number;
+  ply: number;
+  fenBefore: string;
+  move: string;
+  seed: number;
+}
+
+/**
+ * Post-move ONLY: requests the scalar external reward and DAN injection simulation
+ * for a move Fly Chess has already confirmed on the board.
+ */
+export async function requestDopamineReward(req: RewardRequest, signal?: AbortSignal): Promise<DopamineEvent> {
+  const res = await fetch(`${API_BASE}/reward`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    signal,
+    body: JSON.stringify({
+      event_id: req.eventId,
+      request_id: req.eventId,
+      fen_before: req.fenBefore,
+      move: req.move,
+      seed: req.seed,
+    }),
+  });
+  const data = (await res.json().catch(() => null)) as unknown;
+  if (!res.ok) {
+    const msg = (data as { error?: string } | null)?.error;
+    throw new Error(msg ?? `ドーパミン応答エラー (HTTP ${res.status})`);
+  }
+  return parseRewardResponse(data, req.eventId, req.gameId, req.ply, performance.now());
 }

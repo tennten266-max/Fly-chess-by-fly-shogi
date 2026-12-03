@@ -7,7 +7,7 @@
 //! - "compare": run the neutral (gain=1.0) and current circuit on the same FEN (tooling/tests).
 //! - "reload":  load a different circuit checkpoint.
 //! - "info":    connectome / model metadata.
-use fly_chess_lab::{encoding, lif::Graph, moves, plasticity::Circuit};
+use fly_chess_lab::{encoding, lif::{self, Graph}, moves, plasticity::Circuit};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use shakmaty::{CastlingMode, Chess, Color, Outcome, Position, Square, fen::Fen};
@@ -49,7 +49,13 @@ struct Request {
     model_path: Option<String>,
     #[serde(default)]
     request_id: Option<String>,
+    /// Scalar reward in [0, 1] for the "dopamine" action.
+    #[serde(default)]
+    reward: Option<f64>,
 }
+
+/// Peak artificial firing rate injected into each DAN at reward = 1.0.
+const DA_MAX_RATE_HZ: f64 = 400.0;
 
 fn default_seed() -> u64 {
     101
@@ -260,6 +266,123 @@ fn run_inference(
     }))
 }
 
+/// Deliver one dopamine signal: inject artificial spike events into the DANs at a rate
+/// proportional to `reward`, then simulate the connected circuit so the signal propagates
+/// through the existing DAN synapses. Injected events (artificial) and recorded spikes
+/// (neurons firing in the simulation) are reported separately. Synaptic gains are NOT
+/// modified (no plasticity during play).
+fn run_dopamine(
+    reward: f64,
+    seed: u64,
+    ctx: &Ctx,
+    circuit: &Circuit,
+    gains: &[f32],
+) -> Result<Value, Box<dyn Error>> {
+    if !reward.is_finite() || !(0.0..=1.0).contains(&reward) {
+        return Err("reward must be within [0, 1]".into());
+    }
+    if ctx.dan.is_empty() {
+        return Err("No DAN neurons in the atlas; cannot deliver dopamine".into());
+    }
+    let graph = ctx.graph;
+    let n = graph.ids.len();
+    let steps = circuit.steps;
+    let bins = circuit.time_bins;
+    let rate_hz = DA_MAX_RATE_HZ * reward;
+    let p = rate_hz * 0.1 / 1000.0;
+    let stim_seed = lif::mix(seed ^ 0xDA0D_A0DA);
+    let bin_steps = steps / bins;
+    let mut events = vec![Vec::new(); steps];
+    let mut injected_bin = vec![0u64; bins];
+    let mut injected_per_dan = vec![0u32; ctx.dan.len()];
+    for (t, step) in events.iter_mut().enumerate() {
+        for (slot, &d) in ctx.dan.iter().enumerate() {
+            let draw = lif::mix(
+                stim_seed
+                    ^ (t as u64).wrapping_mul(0xd1342543de82ef95)
+                    ^ (slot as u64).wrapping_mul(0x9e3779b97f4a7c15),
+            );
+            if ((draw >> 11) as f64) * (1.0 / 9007199254740992.0) < p {
+                step.push(d);
+                injected_bin[(t / bin_steps).min(bins - 1)] += 1;
+                injected_per_dan[slot] += 1;
+            }
+        }
+    }
+    let cfg = lif::Simulation {
+        steps,
+        direct: ctx.dan.to_vec(),
+        active: vec![true; ctx.dan.len()],
+        rate_hz: 0.0,
+        seed: stim_seed,
+        outputs: circuit.mbon.clone(),
+        disconnected: false,
+        events: Some(events),
+        trace: false,
+    };
+    let began = Instant::now();
+    let result = lif::simulate_gains_window(graph, &cfg, Some(gains), bins, 0)?;
+    let counts = result.policy_counts();
+
+    // Synaptic transmission actually delivered by DAN spikes in this simulation:
+    // sum over DAN output edges of (DAN spikes x signed contacts x gain).
+    let mut received = vec![0.0f64; n];
+    for &d in ctx.dan {
+        let c = result.counts[d] as f64;
+        if c == 0.0 {
+            continue;
+        }
+        for e in graph.offsets[d]..graph.offsets[d + 1] {
+            received[graph.targets[e] as usize] += c * graph.weights[e] as f64 * gains[e] as f64;
+        }
+    }
+    let is_dan = {
+        let mut v = vec![false; n];
+        for &d in ctx.dan {
+            v[d] = true;
+        }
+        v
+    };
+    let receptor_bin: Vec<u64> = counts
+        .chunks(n)
+        .map(|c| (0..n).filter(|&i| !is_dan[i]).map(|i| c[i] as u64).sum())
+        .collect();
+    let brain_activity: Vec<Vec<u32>> = counts
+        .chunks(n)
+        .map(|c| ctx.atlas.nodes.iter().map(|node| c[node.index]).collect())
+        .collect();
+    let dan_spikes: u64 = ctx.dan.iter().map(|&d| result.counts[d] as u64).sum();
+    let injected: u64 = injected_per_dan.iter().map(|&x| x as u64).sum();
+
+    Ok(json!({
+        "dopamine": {
+            "reward": reward,
+            "max_rate_hz": DA_MAX_RATE_HZ,
+            "rate_hz": rate_hz,
+            "dan_neurons": ctx.dan.len(),
+            "injected_events": injected,
+            "injected_bin": injected_bin,
+            "injected_per_dan": injected_per_dan,
+            "dan_spikes": dan_spikes,
+            "dan_bin_spikes": bin_sums(counts, n, ctx.dan),
+            "mbon_bin_spikes": bin_sums(counts, n, &circuit.mbon),
+            "receptor_bin_spikes": receptor_bin,
+            "receptor_spikes": receptor_bin.iter().sum::<u64>(),
+            "mbon_received": circuit.mbon.iter().map(|&m| received[m]).collect::<Vec<_>>(),
+            "receptor_neurons_reached": received.iter().filter(|&&r| r != 0.0).count(),
+            "receptor_neurons_spiking": (0..n).filter(|&i| !is_dan[i] && result.counts[i] > 0).count(),
+            "received_total": received.iter().sum::<f64>(),
+            "da_received_atlas": ctx.atlas.nodes.iter().map(|node| received[node.index]).collect::<Vec<_>>(),
+            "brain_activity": brain_activity,
+            "time_bins": bins,
+            "bin_ms": steps as f64 * 0.1 / bins as f64,
+            "simulation_ms": steps as f64 * 0.1,
+            "simulation_wall_ms": began.elapsed().as_secs_f64() * 1000.0,
+            "plasticity": "none: synaptic gains are fixed during play"
+        }
+    }))
+}
+
 fn respond(
     req: &Request,
     ctx: &Ctx,
@@ -267,6 +390,10 @@ fn respond(
     gains: &mut Vec<f32>,
 ) -> Result<Value, Box<dyn Error>> {
     match req.action.as_str() {
+        "dopamine" => {
+            let reward = req.reward.ok_or("Missing reward")?;
+            return run_dopamine(reward, req.seed, ctx, circuit, gains);
+        }
         "reload" => {
             let path = req.model_path.as_deref().ok_or("Missing model_path")?;
             let replacement: Circuit = serde_json::from_slice(&fs::read(path)?)?;

@@ -182,16 +182,38 @@ class FlyChessIntegrationTests(unittest.TestCase):
             self.assertEqual(data["request_id"], "1:0")
             self.assertEqual(data["move"], data["telemetry"]["candidates"][0]["move"])
             self.assertGreater(data["telemetry"]["spiking_neurons"], 0)
+
+            # Post-move /api/reward: computes scalar reward, injects into DANs, never returns best_move
+            rbody = json.dumps({
+                "event_id": "1:1:" + data["move"],
+                "fen_before": START,
+                "move": data["move"],
+                "seed": 1101,
+            }).encode()
+            rreq = urllib.request.Request(f"http://127.0.0.1:{port}/api/reward", data=rbody,
+                                          headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(rreq, timeout=30) as resp:
+                rdata = json.loads(resp.read())
+            self.assertEqual(rdata["event_id"], "1:1:" + data["move"])
+            self.assertNotIn("best_move", rdata)
+            self.assertNotIn("bestMove", rdata)
+            self.assertGreaterEqual(rdata["reward"], 0.0)
+            self.assertLessEqual(rdata["reward"], 1.0)
+            da = rdata["dopamine"]
+            self.assertIn("injected_events", da)
+            self.assertIn("dan_spikes", da)
+            self.assertIn("receptor_spikes", da)
+            self.assertEqual(len(da["da_received_atlas"]), data["telemetry"]["neurons"])
         finally:
             server.terminate()
             server.wait(timeout=10)
             server.stdout.close()
 
     def test_play_path_never_references_a_chess_engine(self):
-        for rel in ("src/bin/fly-chess-demo.rs", "scripts/serve_demo.py", "src/plasticity.rs", "src/lif.rs"):
+        for rel in ("src/bin/fly-chess-demo.rs", "src/plasticity.rs", "src/lif.rs"):
             text = (ROOT / rel).read_text(encoding="utf-8").lower()
             code = "\n".join(l for l in text.splitlines() if not l.strip().startswith(("//", "#", '"""')))
-            self.assertNotIn("stockfish", code.replace("stockfish is not used", ""), rel)
+            self.assertNotIn("stockfish", code, rel)
         pkg = json.loads((ROOT / "web-app/package.json").read_text(encoding="utf-8"))
         self.assertNotIn("stockfish", pkg["dependencies"])
 

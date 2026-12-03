@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { FlyAtlas, FlyInfo, FlyThinkResult } from "@/lib/fly/telemetry";
 import { groupTotals, mbonDriveTotals } from "@/lib/fly/telemetry";
+import type { DopamineLedger } from "@/lib/game/dopamine";
 import type { BrainPlayback } from "./BrainCanvas";
 import styles from "./Brain.module.css";
 
@@ -43,12 +44,13 @@ const BASIS_JA: Record<string, string> = {
 
 export interface BrainDetailsProps {
   brain: BrainState;
+  dopamine: DopamineLedger;
   atlas: FlyAtlas | null;
   info: FlyInfo | null;
   backendError: string | null;
 }
 
-export function BrainStatusLine({ brain, backendError, atlas }: Omit<BrainDetailsProps, "info">) {
+export function BrainStatusLine({ brain, backendError, atlas }: Omit<BrainDetailsProps, "info" | "dopamine">) {
   const now = useNow(brain.phase === "thinking", 100);
   if (backendError && !atlas) {
     return (
@@ -75,7 +77,7 @@ export function BrainStatusLine({ brain, backendError, atlas }: Omit<BrainDetail
   );
 }
 
-export function BrainDetails({ brain, atlas, info, backendError }: BrainDetailsProps) {
+export function BrainDetails({ brain, dopamine, atlas, info, backendError }: BrainDetailsProps) {
   const replaying = brain.phase === "replay";
   const now = useNow(replaying);
   const t = brain.result?.telemetry ?? null;
@@ -183,19 +185,42 @@ export function BrainDetails({ brain, atlas, info, backendError }: BrainDetailsP
       )}
 
       {learning && (
-        <section className={styles.section}>
-          <h3 className={styles.h3}>学習・ドーパミン</h3>
+        <section className={styles.section} data-testid="dopamine-section">
+          <h3 className={styles.h3}>
+            ドーパミン信号・受容伝達{" "}
+            <span className={styles.muted} data-testid="dopamine-event-count">
+              （この対局で {dopamine.events.length} 回発生）
+            </span>
+          </h3>
+          {dopamine.latest ? (
+            <>
+              <div className={styles.metrics}>
+                <Metric label="直近の外部報酬" value={`${(dopamine.latest.reward * 100).toFixed(2)}% (${dopamine.latest.move})`} />
+                <Metric
+                  label="人工注入 → DAN（刺激）"
+                  value={`${dopamine.latest.dopamine.injected_events} 回 (${dopamine.latest.dopamine.rate_hz.toFixed(1)} Hz)`}
+                />
+                <Metric label="DAN 実発火数" value={`${dopamine.latest.dopamine.dan_spikes} スパイク`} />
+                <Metric
+                  label="受容側到達 / 実発火"
+                  value={`${dopamine.latest.dopamine.receptor_neurons_reached} 個到達 / ${dopamine.latest.dopamine.receptor_spikes} 発火`}
+                />
+              </div>
+              <p className={styles.muted}>
+                Fly Chess の着手確定直後に毎回 1 回ドーパミン信号を人工注入し、接続回路（DAN → MBON）での実伝播をシミュレーションしています（人工注入 {dopamine.latest.dopamine.injected_events} 回と、ニューロン自身の発火 DAN {dopamine.latest.dopamine.dan_spikes} / 受容側 {dopamine.latest.dopamine.receptor_spikes} を区別して記録）。
+              </p>
+            </>
+          ) : (
+            <p className={styles.muted}>
+              Fly Chess が着手すると、その直後にドーパミン信号イベントが 1 回発生し、DAN への人工注入と受容側への実伝播が表示されます。
+            </p>
+          )}
           <div className={styles.metrics}>
             <Metric label="学習方式" value={learning.method === "kc-mbon-v2" ? "ドーパミン局所学習" : "L-BFGS-B"} />
             <Metric label="学習局面 / 更新" value={`${learning.positions} / ${learning.updates}`} />
             <Metric label="変化したシナプス" value={`${learning.changed_edges.toLocaleString()} / ${learning.plastic_edges.toLocaleString()}`} />
             {gains && <Metric label="増強 / 抑圧" value={`${gains.potentiated.toLocaleString()} / ${gains.depressed.toLocaleString()}`} />}
-            {brain.result && <Metric label="予測報酬（SNN 自己評価）" value={`${(brain.result.predictedReward * 100).toFixed(2)}%`} />}
           </div>
-          <p className={styles.muted}>
-            対局中はシナプスゲインを固定しており、ドーパミンパルスは与えません（学習は Stockfish 教師を使う CLI 学習時のみ）。
-            予測報酬はドーパミン学習でベースラインとして使う SNN 自身の出力確率です。
-          </p>
         </section>
       )}
     </div>

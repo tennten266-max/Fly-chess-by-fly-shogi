@@ -2,10 +2,15 @@
 
 /**
  * Fly Chess game screen: Human vs MaleCNS spiking neural network.
- * Left: recorded neural activity of the fly brain. Right: Chess_review-style board.
+ * Left: recorded neural activity + Fly Shogi dopamine nectar & gold wave UI.
+ * Right: Chess_review-style board.
  *
- * Fly Chess moves come exclusively from POST /api/fly/think (Rust LIF circuit).
- * No chess engine is imported or called anywhere in this UI.
+ * Move decision & dopamine separation:
+ * - Fly Chess moves come exclusively from POST /api/fly/think (Rust LIF circuit, no Stockfish).
+ * - Immediately after each confirmed Fly Chess move (including game-ending moves), exactly ONE
+ *   post-move dopamine signal is triggered via POST /api/fly/reward, injecting the scalar reward
+ *   into DANs in the Rust circuit and driving Fly Shogi's nectar droplet + golden wave UI.
+ * - Human moves never emit dopamine events. Rematch resets the ledger and cancels pending calls.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Square } from "chess.js";
@@ -14,8 +19,15 @@ import { BrainCanvas } from "@/components/brain/BrainCanvas";
 import { BrainDetails, BrainStatusLine, INITIAL_BRAIN, type BrainState } from "@/components/brain/BrainDetails";
 import { soundPlayer } from "@/lib/audio/player";
 import { soundForMove } from "@/lib/chess/sound-kind";
-import { fetchAtlas, fetchInfo, requestFlyMove } from "@/lib/fly/client";
+import { fetchAtlas, fetchInfo, requestDopamineReward, requestFlyMove } from "@/lib/fly/client";
 import type { FlyAtlas, FlyInfo } from "@/lib/fly/telemetry";
+import {
+  createLedger,
+  dopamineEventId,
+  recordDopamineEvent,
+  shouldEmitDopamine,
+  type DopamineLedger,
+} from "@/lib/game/dopamine";
 import {
   applyMove,
   describeResult,
@@ -39,6 +51,7 @@ const THEME = { light: "#EBECD0", dark: "#739552" };
 export function FlyChessApp() {
   const [game, setGame] = useState<GameState | null>(null);
   const [brain, setBrain] = useState<BrainState>(INITIAL_BRAIN);
+  const [dopamine, setDopamine] = useState<DopamineLedger>(() => createLedger(1));
   const [atlas, setAtlas] = useState<FlyAtlas | null>(null);
   const [info, setInfo] = useState<FlyInfo | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
@@ -47,15 +60,14 @@ export function FlyChessApp() {
   const gameRef = useRef<GameState | null>(null);
   const inFlightRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const rewardAbortRef = useRef<AbortController | null>(null);
   const timersRef = useRef<number[]>([]);
 
   useEffect(() => {
     gameRef.current = game;
   }, [game]);
 
-  // Load brain coordinates + model info, then start the first game once the backend status is
-  // known. Colour randomisation happens here (after hydration) so SSR and the first client render
-  // are identical. If the backend is down the game still starts and the error is shown.
+  // Load brain coordinates + model info, then start the first game after hydration.
   useEffect(() => {
     const ac = new AbortController();
     Promise.all([fetchAtlas(ac.signal), fetchInfo(ac.signal)])
@@ -76,6 +88,8 @@ export function FlyChessApp() {
   const cancelPending = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    rewardAbortRef.current?.abort();
+    rewardAbortRef.current = null;
     for (const t of timersRef.current) window.clearTimeout(t);
     timersRef.current = [];
     inFlightRef.current = null;
@@ -86,6 +100,34 @@ export function FlyChessApp() {
   const playSound = useCallback((m: MoveRecord, human: "w" | "b") => {
     soundPlayer.play(soundForMove(m, human));
   }, []);
+
+  /**
+   * Fires exactly ONE post-move dopamine signal immediately after Fly Chess's move is confirmed
+   * on the board (including when that move ends the game).
+   */
+  const emitDopamineForFlyMove = useCallback(
+    async (gameId: number, ply: number, fenBefore: string, move: MoveRecord) => {
+      if (!shouldEmitDopamine(move)) return;
+      const eventId = dopamineEventId(gameId, ply, move.uci);
+      // Supersede any in-flight reward from an earlier move cleanly.
+      rewardAbortRef.current?.abort();
+      const ac = new AbortController();
+      rewardAbortRef.current = ac;
+      try {
+        const event = await requestDopamineReward(
+          { eventId, gameId, ply, fenBefore, move: move.uci, seed: 1000 + gameId * 100 + ply },
+          ac.signal,
+        );
+        if (ac.signal.aborted || gameRef.current?.id !== gameId) return;
+        setDopamine((prev) => recordDopamineEvent(prev, event));
+      } catch (e) {
+        if (ac.signal.aborted || gameRef.current?.id !== gameId) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setMoveError(`ドーパミン伝達エラー: ${msg}`);
+      }
+    },
+    [],
+  );
 
   /** One SNN inference for the Fly side; stale results (other game / rematch / resign) are dropped. */
   const think = useCallback(
@@ -112,10 +154,13 @@ export function FlyChessApp() {
           thinkStartedAt: null,
           error: null,
         });
-        // The move is played after the activity that produced it has been shown.
+        // Apply Fly's move once the neural activity that produced it finishes replaying,
+        // then IMMEDIATELY emit the per-move dopamine signal (even if the move ended the game).
         const timer = window.setTimeout(() => {
           if (stale()) return;
-          const applied = applyMove(gameRef.current!, res.move, "fly");
+          const current = gameRef.current!;
+          const fenBefore = current.fen;
+          const applied = applyMove(current, res.move, "fly");
           inFlightRef.current = null;
           if (!applied.ok) {
             setBrain((b) => ({ ...b, phase: "error", error: applied.error }));
@@ -125,6 +170,7 @@ export function FlyChessApp() {
           playSound(applied.move, applied.state.humanColor);
           if (applied.state.status.kind === "over") soundPlayer.play("game-end");
           setBrain((b) => ({ ...b, phase: "shown" }));
+          void emitDopamineForFlyMove(applied.state.id, applied.state.moves.length, fenBefore, applied.move);
         }, res.telemetry.time_bins * BIN_REPLAY_MS + 120);
         timersRef.current.push(timer);
       } catch (e) {
@@ -134,7 +180,7 @@ export function FlyChessApp() {
         setBrain((b) => ({ ...b, phase: "error", error: msg }));
       }
     },
-    [playSound],
+    [playSound, emitDopamineForFlyMove],
   );
 
   // Fly Chess moves whenever it is its turn (including move 1 when the human is Black).
@@ -146,7 +192,9 @@ export function FlyChessApp() {
     cancelPending();
     setMoveError(null);
     setBrain(INITIAL_BRAIN);
-    setGame((g) => newGame((g?.id ?? 0) + 1));
+    const nextId = (gameRef.current?.id ?? 0) + 1;
+    setDopamine(createLedger(nextId));
+    setGame(newGame(nextId));
     soundPlayer.unlock();
     soundPlayer.play("game-start");
   }, [cancelPending]);
@@ -185,6 +233,7 @@ export function FlyChessApp() {
   const lastMove = game?.moves[game.moves.length - 1];
   const humanCanMove = !!game && isHumanTurn(game) && brain.phase !== "thinking" && brain.phase !== "replay";
   const playing = !!game && game.status.kind === "playing";
+  const latestDa = dopamine.latest;
 
   let statusText = "対局を準備中…";
   if (game) {
@@ -204,7 +253,9 @@ export function FlyChessApp() {
 
       <main className={styles.stage} data-ply={game?.moves.length ?? 0} data-turn={turn}>
         <section className={styles.brainView} aria-label="はえの脳の神経活動">
-          <BrainCanvas atlas={atlas} playback={brain.playback} />
+          <div className={styles.brainCanvasWrap}>
+            <BrainCanvas atlas={atlas} playback={brain.playback} dopamine={latestDa} />
+          </div>
           {!atlas && (
             <div className={styles.brainEmpty} data-testid="brain-empty">
               {backendError ? `脳データ未取得：${backendError}` : "脳座標を読み込み中…"}
@@ -216,11 +267,31 @@ export function FlyChessApp() {
             <span className={styles.dan}>● DAN</span>
             <span className={styles.other}>● その他</span>
           </div>
+          {/* Exact Fly Shogi External reward meter */}
+          <div
+            className={`${styles.reward} ${latestDa ? styles.rewardReceived : ""}`}
+            role="meter"
+            aria-label="External reward"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={latestDa ? latestDa.reward * 100 : 0}
+            data-testid="reward-meter"
+            data-amount={latestDa ? String(latestDa.reward) : ""}
+            data-event-count={dopamine.events.length}
+            data-event-id={latestDa?.eventId ?? ""}
+          >
+            <div className={styles.rewardLabel}>
+              <span>External reward</span>
+              <output data-testid="reward-value">
+                {latestDa ? `${(latestDa.reward * 100).toFixed(2)}%` : "—"}
+              </output>
+            </div>
+          </div>
         </section>
 
         <section className={styles.brainInfo}>
           <BrainStatusLine brain={brain} atlas={atlas} backendError={backendError} />
-          <BrainDetails brain={brain} atlas={atlas} info={info} backendError={backendError} />
+          <BrainDetails brain={brain} dopamine={dopamine} atlas={atlas} info={info} backendError={backendError} />
         </section>
 
         <section className={styles.gamePanel} aria-label="チェス盤">

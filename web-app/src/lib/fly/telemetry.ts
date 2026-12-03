@@ -108,6 +108,46 @@ export interface FlyThinkResult {
   telemetry: FlyTelemetry;
 }
 
+export interface DopaminePropagation {
+  reward: number;
+  max_rate_hz: number;
+  rate_hz: number;
+  dan_neurons: number;
+  /** Artificial stimulation events injected into DANs. */
+  injected_events: number;
+  injected_bin: number[];
+  injected_per_dan: number[];
+  /** Recorded firing produced by the LIF simulation. */
+  dan_spikes: number;
+  dan_bin_spikes: number[];
+  mbon_bin_spikes: number[];
+  receptor_bin_spikes: number[];
+  receptor_spikes: number;
+  mbon_received: number[];
+  receptor_neurons_reached: number;
+  receptor_neurons_spiking: number;
+  received_total: number;
+  /** Per-atlas-node synaptic drive delivered by DAN spikes. */
+  da_received_atlas: number[];
+  brain_activity: number[][];
+  time_bins: number;
+  bin_ms: number;
+  simulation_ms: number;
+  simulation_wall_ms: number;
+  plasticity: string;
+}
+
+export interface DopamineEvent {
+  eventId: string;
+  gameId: number;
+  ply: number;
+  move: string;
+  reward: number;
+  rewardSource: string;
+  triggeredAt: number;
+  dopamine: DopaminePropagation;
+}
+
 function fail(msg: string): never {
   throw new Error(`神経活動データが不正です: ${msg}`);
 }
@@ -169,4 +209,43 @@ export function mbonDriveTotals(t: Pick<FlyTelemetry, "mbon_drive" | "mbon_count
   const out = new Array<number>(m).fill(0);
   for (let b = 0; b < t.time_bins; b++) for (let i = 0; i < m; i++) out[i] += t.mbon_drive[b * m + i];
   return out;
+}
+
+/** Validates a post-move /reward response and ensures it matches the expected eventId. */
+export function parseRewardResponse(
+  raw: unknown,
+  expectedEventId: string,
+  gameId: number,
+  ply: number,
+  now: number,
+): DopamineEvent {
+  if (!raw || typeof raw !== "object") fail("報酬応答が空です");
+  const r = raw as Record<string, unknown>;
+  if (typeof r.error === "string") throw new Error(r.error);
+  if (r.event_id !== expectedEventId) fail(`event_id 不一致 (期待 ${expectedEventId}, 受信 ${String(r.event_id)})`);
+  if (typeof r.move !== "string" || r.move.length < 4) fail("move が不正です");
+  if (typeof r.reward !== "number" || !Number.isFinite(r.reward) || r.reward < 0 || r.reward > 1) {
+    fail("reward が [0, 1] の範囲外です");
+  }
+  const d = r.dopamine as DopaminePropagation | undefined;
+  if (!d || typeof d !== "object") fail("dopamine データがありません");
+  const bins = d.time_bins;
+  if (!Number.isInteger(bins) || bins < 1) fail("dopamine.time_bins");
+  if (!isNumArray(d.injected_bin) || d.injected_bin.length !== bins) fail("dopamine.injected_bin");
+  if (!isNumArray(d.dan_bin_spikes) || d.dan_bin_spikes.length !== bins) fail("dopamine.dan_bin_spikes");
+  if (!isNumArray(d.receptor_bin_spikes) || d.receptor_bin_spikes.length !== bins) fail("dopamine.receptor_bin_spikes");
+  if (!isNumArray(d.da_received_atlas)) fail("dopamine.da_received_atlas");
+  if (!Array.isArray(d.brain_activity) || d.brain_activity.length !== bins || !d.brain_activity.every(isNumArray)) {
+    fail("dopamine.brain_activity");
+  }
+  return {
+    eventId: expectedEventId,
+    gameId,
+    ply,
+    move: r.move,
+    reward: r.reward,
+    rewardSource: typeof r.reward_source === "string" ? r.reward_source : "Stockfish 19 Lite WASM",
+    triggeredAt: now,
+    dopamine: d,
+  };
 }

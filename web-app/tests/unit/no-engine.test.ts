@@ -39,12 +39,13 @@ describe("game UI has no decision engine besides the SNN", () => {
     }
   });
 
-  it("performs network requests only in the SNN backend client, whose only POST is /think", () => {
+  it("performs network requests only in the SNN backend client (POST /think for moves, POST /reward post-move only)", () => {
     const callers = code.filter(({ text }) => /\bfetch\(/.test(text));
     expect(callers.map(({ f }) => f.replace(SRC, "").replace(/\\/g, "/"))).toEqual(["/lib/fly/client.ts"]);
     const client = callers[0].text;
     expect(client).toContain("`${API_BASE}/think`");
-    expect(client.match(/method: "POST"/g)).toHaveLength(1);
+    expect(client).toContain("`${API_BASE}/reward`");
+    expect(client.match(/method: "POST"/g)).toHaveLength(2);
   });
 });
 

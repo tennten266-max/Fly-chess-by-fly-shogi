@@ -53,6 +53,48 @@
   border-radius: 10px;
 }
 
+.brainCanvasWrap {
+  position: absolute;
+  inset: 0;
+  height: 85%;
+  width: 100%;
+}
+
+/* Exact Fly Shogi External reward meter styling (web/style.css) */
+.reward {
+  position: absolute;
+  bottom: 4%;
+  left: 20%;
+  width: 60%;
+  max-width: 380px;
+  color: var(--gold);
+  opacity: 0.55;
+  transition: opacity 0.3s;
+  pointer-events: none;
+}
+
+.rewardReceived {
+  opacity: 1;
+}
+
+.rewardLabel {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  letter-spacing: 0.06em;
+}
+
+.rewardLabel span {
+  font-size: 12px;
+}
+
+.rewardLabel output {
+  font: 24px "Segoe UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
 .brainInfo {
   grid-area: info;
   min-width: 0;
@@ -72,7 +114,7 @@
 .legend {
   position: absolute;
   left: 10px;
-  bottom: 8px;
+  top: 8px;
   display: flex;
   gap: 10px;
   font-size: 11px;
