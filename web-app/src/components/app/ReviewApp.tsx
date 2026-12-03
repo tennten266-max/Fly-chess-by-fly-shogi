@@ -66,6 +66,7 @@ const DESKTOP_BREAKPOINT = 960;
 const MOBILE_BREAKPOINT = 640;
 const EVAL_BAR_W = 28;
 const EVAL_BAR_MOBILE_H = 18;
+const DEFAULT_VIEWPORT = { w: 1280, h: 800 };
 
 type SideTab = "fly" | "overview" | "review" | "analysis";
 
@@ -115,11 +116,8 @@ export function ReviewApp() {
   }, []);
 
   // ---- responsive viewport measurement ----
-  const [vp, setVp] = useState<{ w: number; h: number }>(() =>
-    typeof window !== "undefined"
-      ? { w: document.documentElement.clientWidth || window.innerWidth, h: window.innerHeight }
-      : { w: 1280, h: 800 },
-  );
+  // Keep SSR and initial client hydration identical; measure actual viewport in useEffect after hydration.
+  const [vp, setVp] = useState<{ w: number; h: number }>(DEFAULT_VIEWPORT);
 
   useEffect(() => {
     const update = () => {
