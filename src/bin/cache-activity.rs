@@ -1,8 +1,8 @@
-//! Record full-circuit presynaptic activity for bounded synapse optimization.
-use fly_shogi_lab::{lif::Graph, plasticity::Circuit};
-use rsshogi::{board, labels::policy::CompactMoveLabel};
+//! Record full-circuit presynaptic activity for bounded synapse optimization (Chess).
+use fly_chess_lab::{lif::Graph, moves, plasticity::Circuit};
 use serde::Deserialize;
 use serde_json::json;
+use shakmaty::{CastlingMode, Chess, Position, Square, fen::Fen};
 use std::{
     error::Error,
     fs,
@@ -14,12 +14,25 @@ use std::{
 struct Pools {
     input_pool: Vec<usize>,
 }
+
 #[derive(Deserialize)]
 struct Teacher {
-    sfen: String,
+    fen: String,
     seed: u64,
     target: usize,
     split: String,
+    #[serde(default)]
+    last_move: Option<String>,
+}
+
+fn parse_last_move(s: Option<&str>) -> Option<(Square, Square)> {
+    let u = s?;
+    if u.len() < 4 {
+        return None;
+    }
+    let from = u[0..2].parse::<Square>().ok()?;
+    let to = u[2..4].parse::<Square>().ok()?;
+    Some((from, to))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -33,6 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     model.validate(&graph)?;
     let teachers: Vec<Teacher> = fs::read_to_string(&a[4])?
         .lines()
+        .filter(|l| !l.trim().is_empty())
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
     if !teachers.iter().any(|r| r.split == "train")
@@ -58,20 +72,20 @@ fn main() -> Result<(), Box<dyn Error>> {
                         if !["train", "validation"].contains(&row.split.as_str()) {
                             return Err("Invalid split".into());
                         }
-                        let position =
-                            board::position_from_sfen(&row.sfen).map_err(|e| e.to_string())?;
-                        let mut legal = board::Move32List::new();
-                        board::generate_legal_all_move32(&position, &mut legal);
-                        if !legal.iter().any(|&m| {
-                            CompactMoveLabel::from_move32(m, position.turn())
-                                .unwrap()
-                                .raw() as usize
-                                == row.target
-                        }) {
-                            return Err("Illegal teacher".into());
+                        let fen: Fen = row.fen.parse().map_err(|e| format!("Invalid FEN: {e}"))?;
+                        let position: Chess = fen
+                            .into_position(CastlingMode::Standard)
+                            .map_err(|e| format!("Illegal position: {e}"))?;
+                        let legal = position.legal_moves();
+                        if !legal
+                            .iter()
+                            .any(|m| moves::move_to_label(m, position.turn()) == Some(row.target))
+                        {
+                            return Err("Illegal teacher target".into());
                         }
+                        let lm = parse_last_move(row.last_move.as_deref());
                         let response =
-                            model.run(graph, &pools.input_pool, &position, row.seed, dense)?;
+                            model.run(graph, &pools.input_pool, &position, lm, row.seed, dense)?;
                         let mut counts =
                             Vec::with_capacity(model.time_bins * model.source_neurons().len());
                         for bin in 0..model.time_bins {

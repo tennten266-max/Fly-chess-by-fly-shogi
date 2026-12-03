@@ -1,7 +1,13 @@
 //! Learning resides on existing synapses into MBONs. The policy code is fixed.
-use crate::lif::{self, Graph};
+//! Adapted from Fly Shogi for Chess (1,880 compact turn-relative move labels).
+use crate::{
+    lif::{self, Graph},
+    moves::{self, NUM_MOVE_LABELS},
+};
 use serde::{Deserialize, Serialize};
-#[derive(Deserialize, Serialize)]
+use shakmaty::{Chess, Square};
+
+#[derive(Deserialize, Serialize, Clone)]
 pub struct Circuit {
     pub version: String,
     pub kc: Vec<usize>,
@@ -31,48 +37,8 @@ pub struct Circuit {
     pub structured_code: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn structured_code_shares_move_attributes_without_merging_labels() {
-        use rsshogi::{
-            labels::policy::CompactMoveLabel,
-            types::{Color, Move},
-        };
-        let mut c: Circuit = serde_json::from_value(serde_json::json!({
-            "version":"kc-mbon-v2", "kc":[], "mbon":[], "edges":[],
-            "pres":[], "groups":[], "gains":[], "samples":0, "updates":0,
-            "code_seed":73
-        }))
-        .unwrap();
-        assert!(!c.structured_code);
-        c.structured_code = true;
-        let label = |s| {
-            CompactMoveLabel::from_move(Move::from_usi(s).unwrap(), Color::BLACK)
-                .unwrap()
-                .raw() as usize
-        };
-        let a = label("7g7f");
-        let b = label("2g2f");
-        let drop = label("P*7f");
-        for group in 0..388 {
-            if group % 4 == 1 || group % 4 == 2 {
-                assert_eq!(c.code(a, group), c.code(b, group));
-            }
-            if group % 4 == 0 {
-                assert_eq!(c.code(a, group), c.code(drop, group));
-            }
-        }
-        assert!(
-            (3..388)
-                .step_by(4)
-                .any(|group| c.code(a, group) != c.code(b, group))
-        );
-    }
-}
 fn default_steps() -> usize {
-    2400
+    400
 }
 fn default_time_bins() -> usize {
     1
@@ -89,6 +55,7 @@ fn default_input_replicas() -> usize {
 fn is_one(value: &usize) -> bool {
     *value == 1
 }
+
 impl Circuit {
     pub fn source_neurons(&self) -> &[usize] {
         if self.sources.is_empty() {
@@ -97,16 +64,18 @@ impl Circuit {
             &self.sources
         }
     }
+
     pub fn run(
         &self,
         g: &Graph,
         input_pool: &[usize],
-        p: &rsshogi::board::Position,
+        p: &Chess,
+        last_move: Option<(Square, Square)>,
         seed: u64,
         dense: &[f32],
     ) -> Result<lif::ResultData, String> {
         let bits = if self.categorical_input {
-            crate::encoding::encode_categorical(p).to_vec()
+            crate::encoding::encode_categorical(p, last_move).to_vec()
         } else {
             crate::encoding::encode(p).to_vec()
         };
@@ -181,7 +150,6 @@ impl Circuit {
             steps: self.steps,
             direct,
             active,
-            // Match expected initial-position stimulus count (40 versus 60 active bits).
             rate_hz: (if self.categorical_input { 225.0 } else { 150.0 }) * 2.0 / replicas as f64,
             seed: lif::mix(seed),
             outputs: self.mbon.clone(),
@@ -191,6 +159,7 @@ impl Circuit {
         };
         lif::simulate_gains_window(g, &cfg, Some(dense), self.time_bins, self.observation_start)
     }
+
     pub fn validate(&self, g: &Graph) -> Result<(), String> {
         let n = self.edges.len();
         if !["kc-mbon-v2", "mbon-input-v1"].contains(&self.version.as_str())
@@ -237,6 +206,7 @@ impl Circuit {
         }
         Ok(())
     }
+
     pub fn dense(&self, g: &Graph) -> Vec<f32> {
         let mut v = vec![1.0; g.weights.len()];
         for (&e, &gain) in self.edges.iter().zip(&self.gains) {
@@ -244,25 +214,21 @@ impl Circuit {
         }
         v
     }
+
+    /// Fixed structured Rademacher readout code (±1.0) sharing chess move attributes
+    /// (destination square, origin square, direction/promotion/castling class, unique move).
     pub fn code(&self, label: usize, group: usize) -> f64 {
         let key = if self.structured_code {
-            let expanded = rsshogi::labels::policy::CompactMoveLabel::from_raw(label as u16)
-                .expect("valid policy label")
-                .expand();
-            let class = expanded.class().raw() as usize;
+            let info = moves::label_info(label);
             match group % 4 {
-                0 => expanded.to_sq().raw() as usize,
-                1 => 81 + if class < 20 { class % 10 } else { class - 10 },
+                0 => info.to as usize,
+                1 => 64 + info.from as usize,
                 2 => {
-                    98 + if class < 10 {
-                        0
-                    } else if class < 20 {
-                        1
-                    } else {
-                        2
-                    }
+                    128 + (info.dir_class as usize) * 6
+                        + info.promo as usize
+                        + if info.is_castle_like { 100 } else { 0 }
                 }
-                _ => 101 + label,
+                _ => 256 + label,
             }
         } else {
             label
@@ -276,8 +242,8 @@ impl Circuit {
             -1.0
         }
     }
+
     /// Spike-weighted synaptic drive into MBONs, relative to the same connections at gain=1.
-    /// This probes existing synapses, not a trained external linear head.
     pub fn activity(&self, g: &Graph, counts: &[u32]) -> Vec<f64> {
         assert_eq!(counts.len(), g.ids.len() * self.time_bins);
         let mut sums = vec![0.0; self.mbon.len() * self.time_bins];
@@ -296,9 +262,10 @@ impl Circuit {
             .map(|(&s, n)| if n > 0.0 { 1.0 - s / n } else { 0.0 })
             .collect()
     }
+
     pub fn logits(&self, g: &Graph, counts: &[u32]) -> Vec<f64> {
         let activity = self.activity(g, counts);
-        (0..1496)
+        (0..NUM_MOVE_LABELS)
             .map(|l| {
                 activity
                     .iter()
@@ -309,10 +276,74 @@ impl Circuit {
             })
             .collect()
     }
+
     pub fn info(&self) -> serde_json::Value {
-        serde_json::json!({"method":self.version,"positions":self.samples,"updates":self.updates,"plastic_edges":self.edges.len(),"changed_edges":self.gains.iter().filter(|&&v|v!=1.0).count(),"plastic_targets":"MBON","kc":self.kc.len(),"plastic_sources":self.source_neurons().len(),"mbon":self.mbon.len(),"duration_ms":self.steps as f64*0.1,"observation_start_ms":self.observation_start as f64*0.1,"time_bins":self.time_bins,"structured_code":self.structured_code,
-            "input_dimensions":if self.categorical_input {crate::encoding::CATEGORICAL_DIM} else {crate::encoding::DIM},
-            "input_replicas":if self.kc_input && self.categorical_input {self.kc_replicas} else {2},
-            "input_target":if self.kc_input {"KC"} else {"感覚ニューロン"}})
+        serde_json::json!({
+            "method": self.version,
+            "positions": self.samples,
+            "updates": self.updates,
+            "plastic_edges": self.edges.len(),
+            "changed_edges": self.gains.iter().filter(|&&v| v != 1.0).count(),
+            "plastic_targets": "MBON",
+            "kc": self.kc.len(),
+            "plastic_sources": self.source_neurons().len(),
+            "mbon": self.mbon.len(),
+            "duration_ms": self.steps as f64 * 0.1,
+            "observation_start_ms": self.observation_start as f64 * 0.1,
+            "time_bins": self.time_bins,
+            "structured_code": self.structured_code,
+            "move_labels": NUM_MOVE_LABELS,
+            "input_dimensions": if self.categorical_input {
+                crate::encoding::CATEGORICAL_DIM
+            } else {
+                crate::encoding::DIM
+            },
+            "input_replicas": if self.kc_input && self.categorical_input {
+                self.kc_replicas
+            } else {
+                2
+            },
+            "input_target": if self.kc_input { "KC" } else { "感覚ニューロン" }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shakmaty::Color;
+
+    #[test]
+    fn structured_code_shares_chess_move_attributes_without_merging_labels() {
+        let mut c: Circuit = serde_json::from_value(serde_json::json!({
+            "version":"kc-mbon-v2", "kc":[], "mbon":[], "edges":[],
+            "pres":[], "groups":[], "gains":[], "samples":0, "updates":0,
+            "code_seed":73
+        }))
+        .unwrap();
+        assert!(!c.structured_code);
+        c.structured_code = true;
+        let pos = Chess::default();
+        let e2e4 = moves::parse_uci_legal(&pos, "e2e4").unwrap();
+        let d2d4 = moves::parse_uci_legal(&pos, "d2d4").unwrap();
+        let e2e3 = moves::parse_uci_legal(&pos, "e2e3").unwrap();
+        let a = moves::move_to_label(&e2e4, Color::White).unwrap();
+        let b = moves::move_to_label(&d2d4, Color::White).unwrap();
+        let d = moves::move_to_label(&e2e3, Color::White).unwrap();
+        for group in 0..388 {
+            // e2e4 and e2e3 share origin square (group % 4 == 1) and direction N (group % 4 == 2)
+            if group % 4 == 1 || group % 4 == 2 {
+                assert_eq!(c.code(a, group), c.code(d, group));
+            }
+            // e2e4 and d2d4 share direction N (group % 4 == 2)
+            if group % 4 == 2 {
+                assert_eq!(c.code(a, group), c.code(b, group));
+            }
+        }
+        assert!(
+            (3..388)
+                .step_by(4)
+                .any(|group| c.code(a, group) != c.code(b, group))
+        );
     }
 }

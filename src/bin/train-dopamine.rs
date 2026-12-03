@@ -1,27 +1,33 @@
-//! Online full-connectome learning using only local eligibility and nonnegative DA.
-use fly_shogi_lab::{
+//! Online full-connectome dopamine-modulated local learning for Chess.
+//! Uses only local eligibility traces and nonnegative DA pulses on KC->MBON synapses.
+use fly_chess_lab::{
     dopamine::{Channel, depress, paired},
     lif::{self, Graph},
+    moves::{self, NUM_MOVE_LABELS},
     plasticity::Circuit,
 };
-use rsshogi::{board, labels::policy::CompactMoveLabel};
 use serde::Deserialize;
 use serde_json::json;
+use shakmaty::{CastlingMode, Chess, Position, Square, fen::Fen};
 use std::{error::Error, fs, io::Write, path::Path, time::Instant};
 
 #[derive(Deserialize)]
 struct Pools {
     input_pool: Vec<usize>,
 }
+
 #[derive(Deserialize)]
 struct Teacher {
-    sfen: String,
+    fen: String,
     target: usize,
     seed: u64,
     split: String,
     #[serde(default)]
+    last_move: Option<String>,
+    #[serde(default)]
     teacher_policy: Vec<(usize, f64)>,
 }
+
 #[derive(Deserialize, serde::Serialize)]
 struct Schedule {
     early_amplitude_factor: f64,
@@ -50,15 +56,28 @@ struct Schedule {
     #[serde(default)]
     resume_local: bool,
 }
+
 fn one() -> usize {
     1
 }
+
+fn parse_last_move(s: Option<&str>) -> Option<(Square, Square)> {
+    let u = s?;
+    if u.len() < 4 {
+        return None;
+    }
+    let from = u[0..2].parse::<Square>().ok()?;
+    let to = u[2..4].parse::<Square>().ok()?;
+    Some((from, to))
+}
+
 fn save(path: &Path, value: &impl serde::Serialize) -> Result<(), Box<dyn Error>> {
     let temp = path.with_extension("tmp");
     fs::write(&temp, serde_json::to_vec(value)?)?;
     fs::rename(temp, path)?;
     Ok(())
 }
+
 fn main() -> Result<(), Box<dyn Error>> {
     let a: Vec<_> = std::env::args().collect();
     if !(9..=11).contains(&a.len()) {
@@ -86,6 +105,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let teachers: Vec<Teacher> = fs::read_to_string(&a[5])?
         .lines()
+        .filter(|l| !l.trim().is_empty())
         .map(serde_json::from_str)
         .collect::<Result<Vec<_>, _>>()?;
     let teachers: Vec<_> = teachers
@@ -164,23 +184,41 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     save(
         &run.join("settings.json"),
-        &json!({"rule":mode,"tau_ms":40,"eta":eta,"epochs":epochs,"teacher_interface":if reward_mode {"sampled-action code gated by scalar teacher-probability advantage"} else {"fixed-code preference averaged across time bins and DAN target contacts on an incorrect answer"}, "dopamine":"artificial pulse amplitude, not simulated DAN firing or biochemical concentration", "initial_gain":if schedule.resume_local {None} else {Some(1)},"potentiation":timing,"early_pulse_time_ms":-20,"late_pulse_time_ms":(c.steps-1) as f64*0.1,"feedback_replay":timing,"replay_computation":"exact reuse: identical reset state, stimulus seed and pre-update gains","schedule":schedule}),
+        &json!({
+            "rule": mode,
+            "tau_ms": 40,
+            "eta": eta,
+            "epochs": epochs,
+            "teacher_interface": if reward_mode {
+                "sampled-action code gated by scalar Stockfish teacher-probability advantage"
+            } else {
+                "fixed-code preference averaged across time bins and DAN target contacts on an incorrect answer"
+            },
+            "dopamine": "artificial pulse amplitude, not simulated DAN firing or biochemical concentration",
+            "initial_gain": if schedule.resume_local { None } else { Some(1) },
+            "potentiation": timing,
+            "early_pulse_time_ms": -20,
+            "late_pulse_time_ms": (c.steps - 1) as f64 * 0.1,
+            "feedback_replay": timing,
+            "schedule": schedule
+        }),
     )?;
     if reward_mode {
         save(
             &run.join("reward-settings.json"),
             &json!({
-                "reward":"teacher probability assigned to the sampled action",
-                "baseline":if schedule.predict_reward {"fly choice probability of this action, interpreted as predicted teacher approval (model assumption)"} else {"1 / number of legal moves; uniform-policy expected reward"},
-                "action_sampling_temperature":0.02,"uniform_exploration":0.1,
-                "teacher_argmax_used_for_updates":false,
-                "action_tag":"fixed readout code of the sampled action, projected onto DAN targets",
-                "signed_advantage":"controls nonnegative early/late pulses; not negative dopamine concentration",
-                "cross_entropy":"diagnostic only, not differentiated or used for updates"
-                ,"reward_trials":schedule.reward_trials,
-                "center_action_tag":schedule.center_action_tag,
-                "temporal_credit":schedule.temporal_credit,
-                "repeated_choices":"independent samples from unchanged fly policy; average scalar-reward updates before changing gains"
+                "reward": "Stockfish 19 Lite teacher probability assigned to the sampled action",
+                "baseline": if schedule.predict_reward {
+                    "fly choice probability of this action, interpreted as predicted teacher approval"
+                } else {
+                    "1 / number of legal moves; uniform-policy expected reward"
+                },
+                "action_sampling_temperature": 0.02,
+                "uniform_exploration": 0.1,
+                "teacher_argmax_used_for_updates": false,
+                "reward_trials": schedule.reward_trials,
+                "center_action_tag": schedule.center_action_tag,
+                "temporal_credit": schedule.temporal_credit
             }),
         )?;
     }
@@ -222,17 +260,18 @@ fn main() -> Result<(), Box<dyn Error>> {
                     1.0
                 };
             let r = &teachers[index];
-            let p = board::position_from_sfen(&r.sfen)?;
-            let mut moves = board::Move32List::new();
-            board::generate_legal_all_move32(&p, &mut moves);
-            let labels: Vec<_> = moves
+            let fen: Fen = r.fen.parse()?;
+            let p: Chess = fen.into_position(CastlingMode::Standard)?;
+            let labels: Vec<_> = p
+                .legal_moves()
                 .iter()
-                .map(|&m| CompactMoveLabel::from_move32(m, p.turn()).unwrap().raw() as usize)
+                .map(|m| moves::move_to_label(m, p.turn()).unwrap())
                 .collect();
             if !labels.contains(&r.target) {
                 return Err("Illegal teacher".into());
             }
-            let response = c.run(&g, &pools.input_pool, &p, r.seed, &dense)?;
+            let lm = parse_last_move(r.last_move.as_deref());
+            let response = c.run(&g, &pools.input_pool, &p, lm, r.seed, &dense)?;
             let scores = c.logits(&g, response.policy_counts());
             let greedy = *labels
                 .iter()
@@ -244,7 +283,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .map(|&l| (scores[l] / 0.02 - max).exp())
                 .collect();
             let total: f64 = weights.iter().sum();
-            // 10% uniform exploration is part of the training apparatus.
             for w in &mut weights {
                 *w = 0.9 * *w / total + 0.1 / labels.len() as f64;
             }
@@ -281,20 +319,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             let mut preference = vec![0.0; bins * c.mbon.len()];
             if reward_mode {
-                let mut probabilities = vec![None; 1496];
-                for &(label, p) in &r.teacher_policy {
-                    if label >= 1496
-                        || !p.is_finite()
-                        || !(0.0..=1.0).contains(&p)
+                let mut probabilities = vec![None; NUM_MOVE_LABELS];
+                for &(label, prob) in &r.teacher_policy {
+                    if label >= NUM_MOVE_LABELS
+                        || !prob.is_finite()
+                        || !(0.0..=1.0).contains(&prob)
                         || probabilities[label].is_some()
                     {
                         return Err("Invalid teacher policy".into());
                     }
-                    probabilities[label] = Some(p);
+                    probabilities[label] = Some(prob);
                 }
                 if r.teacher_policy.len() != labels.len()
                     || labels.iter().any(|&l| probabilities[l].is_none())
-                    || (r.teacher_policy.iter().map(|&(_, p)| p).sum::<f64>() - 1.0).abs() > 1e-6
+                    || (r.teacher_policy.iter().map(|&(_, p)| p).sum::<f64>() - 1.0).abs() > 1e-5
                 {
                     return Err("Teacher policy does not match legal moves".into());
                 }
@@ -343,34 +381,27 @@ fn main() -> Result<(), Box<dyn Error>> {
                 - scores[r.target] / 0.02;
             correct += usize::from(chosen == r.target);
             if reward_mode || chosen != r.target {
-                // Teacher equipment addresses anatomical channels with a fixed code.
-                // No loss differentiation through LIF; optional local competition is below.
                 let mut da = vec![0.0; preference.len()];
                 let mut early_da = vec![0.0; preference.len()];
                 for bin in 0..bins {
                     let offset = bin * c.mbon.len();
                     for channel in &channels {
-                        let preference = channel
+                        let pref = channel
                             .targets
                             .iter()
                             .map(|&(m, w)| preference[offset + m] * w)
                             .sum::<f64>();
-                        let pulse = preference.max(0.0);
-                        if pulse > 0.0 || (timing && preference < 0.0) {
+                        let pulse = pref.max(0.0);
+                        if pulse > 0.0 || (timing && pref < 0.0) {
                             pulse_count += 1;
                         }
                         for &(m, w) in &channel.targets {
                             da[offset + m] += pulse * w;
-                            early_da[offset + m] += (-preference).max(0.0) * w;
+                            early_da[offset + m] += (-pref).max(0.0) * w;
                         }
                     }
                 }
-                // Replay has identical reset state, stimulus and unchanged gains.
-                // DA affects only the endpoint update, so reusing these spikes is exact.
-                // No activity is reused across different trials or changed weights.
                 let trace = &response;
-                // Optional model assumption: compete for a local MBON plasticity budget.
-                // Only existing afferents of that MBON enter these denominators.
                 let mut local_late = vec![0.0; bins * c.mbon.len()];
                 let mut local_early = vec![0.0; bins * c.mbon.len()];
                 if schedule.local_competition {
@@ -404,8 +435,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                             trace.preceding_dopamine_overlap[c.pres[i]]
                         };
                         if schedule.balanced_timing {
-                            // Known stimulus timing, not a fitted parameter or error gradient.
-                            // Match early/late decay at the midpoint of this observation bin.
                             early_trace *= timing_scale[bin];
                         }
                         if schedule.local_competition {
@@ -429,14 +458,11 @@ fn main() -> Result<(), Box<dyn Error>> {
                             late_trace /= 1.0 + late_trace;
                             early_trace /= 1.0 + early_trace;
                         }
-                        // Local saturation hypothesis; no update without activity and DA.
                         if schedule.soft_bounds {
                             late_trace *= (c.gains[i] as f64 - 0.05) / 0.95;
                             early_trace *= (3.0 - c.gains[i] as f64) / 2.0;
                         }
                         if schedule.temporal_credit {
-                            // Each timing tag gates the trace of the same time bin.
-                            // Sum local contributions, then enforce bounds once.
                             delta += effective_eta
                                 * (early_trace
                                     * schedule.early_amplitude_factor
@@ -481,8 +507,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             if c.samples % schedule.checkpoint_every == 0 {
                 save(&run.join(format!("samples-{:07}.json", c.samples)), &c)?;
             }
-            if (step + 1) % 128 == 0 || step + 1 == order.len() {
-                let report = json!({"stage":"training","epoch":epoch+1,"step":step+1,"samples":c.samples,"online_accuracy":correct as f64/(step+1) as f64,"online_loss":loss/(step+1) as f64,"mean_teacher_probability_reward":if reward_mode {Some(reward_sum/(step+1) as f64)} else {None},"dan_pulses":pulse_count,"changed_edges":c.gains.iter().filter(|&&w|w!=1.0).count(),"mean_gain":c.gains.iter().map(|&w|w as f64).sum::<f64>()/c.gains.len() as f64,"seconds":started.elapsed().as_secs_f64()});
+            if (step + 1) % 32 == 0 || step + 1 == order.len() {
+                let report = json!({
+                    "stage": "training",
+                    "epoch": epoch + 1,
+                    "step": step + 1,
+                    "samples": c.samples,
+                    "online_accuracy": correct as f64 / (step + 1) as f64,
+                    "online_loss": loss / (step + 1) as f64,
+                    "mean_teacher_probability_reward": if reward_mode { Some(reward_sum / (step + 1) as f64) } else { None },
+                    "dan_pulses": pulse_count,
+                    "changed_edges": c.gains.iter().filter(|&&w| w != 1.0).count(),
+                    "mean_gain": c.gains.iter().map(|&w| w as f64).sum::<f64>() / c.gains.len() as f64,
+                    "seconds": started.elapsed().as_secs_f64()
+                });
                 save(&run.join("progress.json"), &report)?;
                 writeln!(
                     fs::OpenOptions::new()
@@ -507,7 +545,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     save(&run.join("final.json"), &c)?;
     save(
         &run.join("complete.json"),
-        &json!({"samples":c.samples,"initial_samples":initial_samples,"run_samples":c.samples-initial_samples,"reward_observations":if reward_mode {Some((c.samples-initial_samples)*schedule.reward_trials)} else {None},"seconds":started.elapsed().as_secs_f64()}),
+        &json!({
+            "samples": c.samples,
+            "initial_samples": initial_samples,
+            "run_samples": c.samples - initial_samples,
+            "reward_observations": if reward_mode { Some((c.samples - initial_samples) * schedule.reward_trials) } else { None },
+            "seconds": started.elapsed().as_secs_f64()
+        }),
     )?;
     Ok(())
 }

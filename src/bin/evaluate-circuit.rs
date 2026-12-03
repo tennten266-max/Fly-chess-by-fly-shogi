@@ -1,20 +1,37 @@
-//! Small held-out teacher check; never updates the circuit.
-use fly_shogi_lab::{lif::Graph, plasticity::Circuit};
-use rsshogi::{board, labels::policy::CompactMoveLabel};
+//! Held-out full-circuit evaluation for Fly Chess; never updates the circuit.
+//! Reports Top-1, Top-3, Top-5 accuracy, KL divergence, Cross-Entropy, mean teacher rank,
+//! and mean inference time (ms).
+use fly_chess_lab::{lif::Graph, moves, plasticity::Circuit};
 use serde::Deserialize;
 use serde_json::json;
+use shakmaty::{CastlingMode, Chess, Position, Square, fen::Fen};
 use std::{error::Error, fs, path::Path, time::Instant};
 
 #[derive(Deserialize)]
 struct Pools {
     input_pool: Vec<usize>,
 }
+
 #[derive(Deserialize)]
 struct Teacher {
-    sfen: String,
+    fen: String,
     target: usize,
     seed: u64,
     split: String,
+    #[serde(default)]
+    last_move: Option<String>,
+    #[serde(default)]
+    teacher_policy: Vec<(usize, f64)>,
+}
+
+fn parse_last_move(s: Option<&str>) -> Option<(Square, Square)> {
+    let u = s?;
+    if u.len() < 4 {
+        return None;
+    }
+    let from = u[0..2].parse::<Square>().ok()?;
+    let to = u[2..4].parse::<Square>().ok()?;
+    Some((from, to))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -33,6 +50,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     c.validate(&g)?;
     let records: Vec<Teacher> = fs::read_to_string(&a[4])?
         .lines()
+        .filter(|l| !l.trim().is_empty())
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
     let held: Vec<_> = records
@@ -47,36 +65,112 @@ fn main() -> Result<(), Box<dyn Error>> {
     if output.exists() || output.with_extension("model.json").exists() {
         return Err("Choose a new OUTPUT to preserve earlier checks".into());
     }
-    // Retain the exact checkpoint even while training replaces the live file.
     fs::write(output.with_extension("model.json"), model_bytes)?;
     let dense = c.dense(&g);
     let start = Instant::now();
     let mut results = Vec::new();
     for chunk in held.chunks(4) {
         let batch = std::thread::scope(|s| {
-            let handles: Vec<_>=chunk.iter().map(|r| {
-                let (g,c,pool,dense)=(&g,&c,&pool,&dense);
-                s.spawn(move || -> Result<_,String> {
-                    let p=board::position_from_sfen(&r.sfen).map_err(|e|e.to_string())?;
-                    let response=c.run(g,&pool.input_pool,&p,r.seed,dense)?;
-                    let scores=c.logits(g,response.policy_counts());
-                    let mut moves=board::Move32List::new();
-                    board::generate_legal_all_move32(&p,&mut moves);
-                    let labels: Vec<_>=moves.iter().map(|&m|CompactMoveLabel::from_move32(m,p.turn()).unwrap().raw() as usize).collect();
-                    if !labels.contains(&r.target) {return Err("Illegal teacher".into());}
-                    let chosen=*labels.iter().max_by(|&&x,&&y|scores[x].total_cmp(&scores[y]).then(y.cmp(&x))).ok_or("No legal moves")?;
-                    let tied=labels.iter().filter(|&&l|(scores[l]-scores[chosen]).abs()<1e-12).count();
-                    let credit=if (scores[r.target]-scores[chosen]).abs()<1e-12 {1.0/tied as f64}else{0.0};
-                    let rank=1+labels.iter().filter(|&&l| scores[l]>scores[r.target] || (scores[l]==scores[r.target] && l<r.target)).count();
-                    let competitor=labels.iter().copied().filter(|&l|l!=r.target).map(|l|scores[l]).reduce(f64::max);
-                    let margin=competitor.map(|s|scores[r.target]-s);
-                    let max_logit=labels.iter().map(|&l|scores[l]/0.02).fold(f64::NEG_INFINITY,f64::max);
-                    let cross_entropy=max_logit+labels.iter().map(|&l|(scores[l]/0.02-max_logit).exp()).sum::<f64>().ln()-scores[r.target]/0.02;
-                    // At gain=1, activity() is exactly zero for every group, so all
-                    // legal labels tie. Its uniform tie expectation needs no LIF run.
-                    Ok(json!({"sfen":r.sfen,"seed":r.seed,"target":r.target,"chosen":chosen,"correct":chosen==r.target,"tie_credit":credit,"uniform_legal_expected":1.0/labels.len() as f64,"legal_count":labels.len(),"teacher_rank":rank,"top5":rank<=5,"teacher_margin":margin,"teacher_score":scores[r.target],"cross_entropy":cross_entropy}))
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|r| {
+                    let (g, c, pool, dense) = (&g, &c, &pool, &dense);
+                    s.spawn(move || -> Result<_, String> {
+                        let fen: Fen = r.fen.parse().map_err(|e| format!("Invalid FEN: {e}"))?;
+                        let p: Chess = fen
+                            .into_position(CastlingMode::Standard)
+                            .map_err(|e| format!("Illegal position: {e}"))?;
+                        let lm = parse_last_move(r.last_move.as_deref());
+                        let t0 = Instant::now();
+                        let response = c.run(g, &pool.input_pool, &p, lm, r.seed, dense)?;
+                        let scores = c.logits(g, response.policy_counts());
+                        let infer_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        let legal_moves = p.legal_moves();
+                        let labels: Vec<_> = legal_moves
+                            .iter()
+                            .map(|m| moves::move_to_label(m, p.turn()).unwrap())
+                            .collect();
+                        if !labels.contains(&r.target) {
+                            return Err("Illegal teacher".into());
+                        }
+                        let chosen = *labels
+                            .iter()
+                            .max_by(|&&x, &&y| scores[x].total_cmp(&scores[y]).then(y.cmp(&x)))
+                            .ok_or("No legal moves")?;
+                        let tied = labels
+                            .iter()
+                            .filter(|&&l| (scores[l] - scores[chosen]).abs() < 1e-12)
+                            .count();
+                        let credit = if (scores[r.target] - scores[chosen]).abs() < 1e-12 {
+                            1.0 / tied as f64
+                        } else {
+                            0.0
+                        };
+                        let rank = 1 + labels
+                            .iter()
+                            .filter(|&&l| {
+                                scores[l] > scores[r.target]
+                                    || (scores[l] == scores[r.target] && l < r.target)
+                            })
+                            .count();
+                        let competitor = labels
+                            .iter()
+                            .copied()
+                            .filter(|&l| l != r.target)
+                            .map(|l| scores[l])
+                            .reduce(f64::max);
+                        let margin = competitor.map(|s| scores[r.target] - s);
+                        let max_logit = labels
+                            .iter()
+                            .map(|&l| scores[l] / 0.02)
+                            .fold(f64::NEG_INFINITY, f64::max);
+                        let log_z = max_logit
+                            + labels
+                                .iter()
+                                .map(|&l| (scores[l] / 0.02 - max_logit).exp())
+                                .sum::<f64>()
+                                .ln();
+                        let cross_entropy = log_z - scores[r.target] / 0.02;
+
+                        // Compute soft cross-entropy and KL(p_teacher || p_fly) if teacher_policy present
+                        let (soft_ce, kl_div) = if !r.teacher_policy.is_empty() {
+                            let mut ce = 0.0;
+                            let mut h_t = 0.0;
+                            let total_q: f64 = r.teacher_policy.iter().map(|&(_, q)| q).sum();
+                            for &(lbl, raw_q) in &r.teacher_policy {
+                                let q = if total_q > 0.0 { raw_q / total_q } else { 0.0 };
+                                if q > 0.0 {
+                                    ce -= q * (scores[lbl] / 0.02 - log_z);
+                                    h_t -= q * q.ln();
+                                }
+                            }
+                            (ce, (ce - h_t).max(0.0))
+                        } else {
+                            (cross_entropy, cross_entropy)
+                        };
+
+                        Ok(json!({
+                            "fen": r.fen,
+                            "seed": r.seed,
+                            "target": r.target,
+                            "chosen": chosen,
+                            "correct": chosen == r.target,
+                            "tie_credit": credit,
+                            "uniform_legal_expected": 1.0 / labels.len() as f64,
+                            "legal_count": labels.len(),
+                            "teacher_rank": rank,
+                            "top3": rank <= 3,
+                            "top5": rank <= 5,
+                            "teacher_margin": margin,
+                            "teacher_score": scores[r.target],
+                            "cross_entropy": cross_entropy,
+                            "soft_cross_entropy": soft_ce,
+                            "kl_divergence": kl_div,
+                            "inference_ms": infer_ms
+                        }))
+                    })
                 })
-            }).collect();
+                .collect();
             handles
                 .into_iter()
                 .map(|h| {
@@ -89,10 +183,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         eprintln!("evaluated {}/{}", results.len(), count);
     }
     let correct = results.iter().filter(|r| r["correct"] == true).count();
-    let credit: f64 = results
-        .iter()
-        .map(|r| r["tie_credit"].as_f64().unwrap())
-        .sum();
+    let credit: f64 = results.iter().map(|r| r["tie_credit"].as_f64().unwrap()).sum();
     let baseline: f64 = results
         .iter()
         .map(|r| r["uniform_legal_expected"].as_f64().unwrap())
@@ -102,6 +193,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|r| r["teacher_rank"].as_u64().unwrap() as f64)
         .sum::<f64>()
         / count as f64;
+    let top3 = results.iter().filter(|r| r["top3"] == true).count();
     let top5 = results.iter().filter(|r| r["top5"] == true).count();
     let margins: Vec<_> = results
         .iter()
@@ -117,14 +209,54 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|r| r["cross_entropy"].as_f64().unwrap())
         .sum::<f64>()
         / count as f64;
-    let report = json!({"checkpoint_samples":c.samples,"positions":count,"correct":correct,"accuracy":correct as f64/count as f64,"tie_aware_accuracy":credit/count as f64,"initial_uniform_tie_expected_accuracy":baseline/count as f64,"initial_policy_has_no_preference":true,"mean_teacher_rank":mean_rank,"top5_accuracy":top5 as f64/count as f64,"mean_teacher_margin":mean_margin,"cross_entropy":loss,"cross_entropy_temperature":0.02,"elapsed_seconds":start.elapsed().as_secs_f64(),"records":results});
+    let soft_loss = results
+        .iter()
+        .map(|r| r["soft_cross_entropy"].as_f64().unwrap())
+        .sum::<f64>()
+        / count as f64;
+    let kl_div = results
+        .iter()
+        .map(|r| r["kl_divergence"].as_f64().unwrap())
+        .sum::<f64>()
+        / count as f64;
+    let mean_infer_ms = results
+        .iter()
+        .map(|r| r["inference_ms"].as_f64().unwrap())
+        .sum::<f64>()
+        / count as f64;
+
+    let report = json!({
+        "checkpoint_samples": c.samples,
+        "positions": count,
+        "correct": correct,
+        "accuracy": correct as f64 / count as f64,
+        "tie_aware_accuracy": credit / count as f64,
+        "initial_uniform_tie_expected_accuracy": baseline / count as f64,
+        "initial_policy_has_no_preference": true,
+        "mean_teacher_rank": mean_rank,
+        "top3_accuracy": top3 as f64 / count as f64,
+        "top5_accuracy": top5 as f64 / count as f64,
+        "mean_teacher_margin": mean_margin,
+        "cross_entropy": loss,
+        "soft_cross_entropy": soft_loss,
+        "kl_divergence": kl_div,
+        "mean_inference_ms": mean_infer_ms,
+        "cross_entropy_temperature": 0.02,
+        "elapsed_seconds": start.elapsed().as_secs_f64(),
+        "records": results
+    });
     fs::write(output, serde_json::to_vec_pretty(&report)?)?;
     println!(
-        "samples={} heldout={} correct={} accuracy={:.4} initial_uniform_expectation={:.4}",
+        "samples={} heldout={} correct={} accuracy={:.4} top3={:.4} top5={:.4} kl={:.4} ce={:.4} infer_ms={:.2} baseline={:.4}",
         c.samples,
         count,
         correct,
         credit / count as f64,
+        top3 as f64 / count as f64,
+        top5 as f64 / count as f64,
+        kl_div,
+        loss,
+        mean_infer_ms,
         baseline / count as f64
     );
     Ok(())

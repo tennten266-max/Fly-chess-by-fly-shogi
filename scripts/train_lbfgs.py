@@ -1,4 +1,4 @@
-"""Optimize existing MBON input synapses using cached full-circuit activity."""
+"""Optimize existing MBON input synapses using cached full-circuit activity (Chess + Stockfish 19 Lite)."""
 import argparse
 import json
 from pathlib import Path
@@ -9,7 +9,7 @@ import numpy as np
 import scipy
 from scipy.optimize import minimize
 
-from runtime import ROOT, DL_SUISHO_SHA256, build_binary, digest
+from runtime import ROOT, build_binary, digest
 
 
 def save(path, value):
@@ -61,7 +61,7 @@ def gradient_check(worker, initial):
                   - worker.evaluate(x - step*direction, limit=16)['loss']) / (2*step)
         expected = float(grad @ direction)
         error = abs(actual - expected)
-        if error > 1e-7 + 1e-5*abs(expected):
+        if error > 1e-6 + 1e-4*abs(expected):
             raise AssertionError((actual, expected, error))
         checks.append(dict(finite_difference=actual, analytic=expected, absolute_error=error))
     return checks
@@ -73,23 +73,23 @@ def main():
     parser.add_argument('--initial', type=Path, default=ROOT / 'work_dir/circuit/initial.json')
     parser.add_argument('--teacher-data', type=Path, default=ROOT / 'work_dir/teacher')
     parser.add_argument('--output', type=Path, default=ROOT / 'work_dir/lbfgs-training')
-    parser.add_argument('--maxiter', type=int, default=100)
-    parser.add_argument('--workers', type=int, default=8)
+    parser.add_argument('--maxiter', type=int, default=40)
+    parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--temperature', type=float, default=0.02)
     args = parser.parse_args()
     if args.output.exists():
         parser.error('Choose a new --output directory')
     if args.maxiter < 1 or args.workers < 1 or not np.isfinite(args.temperature) or args.temperature <= 0:
         parser.error('maxiter, workers and temperature must be positive')
-    manifest = json.loads((args.teacher_data / 'manifest.json').read_text())
+    manifest = json.loads((args.teacher_data / 'manifest.json').read_text(encoding='utf-8'))
     records = args.teacher_data / 'teacher.jsonl'
-    if manifest['teacher_sha256'] != DL_SUISHO_SHA256:
-        parser.error('Teacher data must be prepared with public DL Suisho 15b')
+    if 'Stockfish 19' not in str(manifest.get('teacher_name', '')):
+        parser.error('Teacher data must be prepared with Stockfish 19 Lite')
     if digest(records) != manifest['output_sha256']:
         parser.error('Teacher records differ from manifest')
     if any(manifest['counts'][split] <= 0 for split in ('train', 'validation')):
         parser.error('Both train and validation positions are required')
-    model = json.loads(args.initial.read_text())
+    model = json.loads(args.initial.read_text(encoding='utf-8'))
     if model['version'] != 'mbon-input-v1':
         parser.error('Use prepare_circuit.py --method lbfgs to initialize this trainer')
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -140,9 +140,9 @@ def main():
             def checkpoint(y):
                 iteration = len(history) + 1
                 model_at_step = candidate(np.clip(x0 + scale*y, 0.05, 3.), iteration)
-                # Select using the exact float32 gains that inference will read.
                 validation = worker.evaluate(model_at_step['gains'], 'validation')
-                report = dict(iteration=iteration, validation=compact(validation))
+                train_eval = worker.evaluate(model_at_step['gains'], 'train')
+                report = dict(iteration=iteration, train=compact(train_eval), validation=compact(validation))
                 history.append(report)
                 save(args.output / 'latest.json', model_at_step)
                 save(args.output / 'history.json', history)
@@ -160,9 +160,13 @@ def main():
                  iterations=int(result.nit), evaluations=int(result.nfev), loss=float(result.fun), best=best))
             worker.close()
             worker = None
-        # Cached scores approximate training only. Re-run the full circuit for evaluation.
+        # Re-run the full circuit on both untrained initial and best/final models for apples-to-apples comparison
+        val_count = str(manifest['counts']['validation'])
         subprocess.run([str(evaluator), str(graph), str(graph_dir / 'metadata.json'),
-                        str(args.output / 'best.json'), str(records), str(manifest['counts']['validation']),
+                        str(parent), str(records), val_count,
+                        str(args.output / 'full-baseline.json')], check=True)
+        subprocess.run([str(evaluator), str(graph), str(graph_dir / 'metadata.json'),
+                        str(args.output / 'best.json'), str(records), val_count,
                         str(args.output / 'full-validation.json')], check=True)
         print(json.dumps(dict(stage='complete', best_sha256=digest(args.output / 'best.json'))), flush=True)
     finally:

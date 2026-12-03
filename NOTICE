@@ -1,18 +1,37 @@
-Fly Meijin
-Copyright (c) 2026 nyoki-mtl
+Fly Chess (derived from Fly Meijin / Fly Shogi)
+Copyright (c) 2026 nyoki-mtl (original Fly Shogi / Fly Meijin)
+Copyright (c) 2026 tennten266-max (Fly Chess adaptation & Chess_review UI)
 
 Project code is licensed under the GNU General Public License, version 3 only
 (GPL-3.0-only), except third-party files retaining their own notices. See LICENSE.
 
-This package includes adapted ShogiLens board components and original piece
-images, and browser bundles of React and React DOM. Their MIT
-licenses and modification notes are in web/vendor/shogilens/.
+Original upstream project:
+  Fly Shogi (Fly Meijin) by nyoki-mtl
+  https://github.com/nyoki-mtl/fly-shogi
+  Licensed under GPL-3.0-only.
 
-MaleCNS biological data is by FlyEM and collaborators, under CC BY 4.0:
-https://male-cns.janelia.org/
-https://creativecommons.org/licenses/by/4.0/
-See docs/attribution.md for processing changes. Data is obtained separately.
+Chess UI & Board components:
+  Adapted from Chess_review by tennten266-max
+  https://github.com/tennten266-max/Chess_review
 
-DL Suisho model weights are obtained separately from their author and are not
-covered by the license of this project's source code. Optional trained fly
-weights have separate release status described in docs/model-card.md.
+MaleCNS biological connectome data:
+  By FlyEM (HHMI Janelia), University of Cambridge, MRC LMB, Google Research,
+  and collaborators, licensed under CC BY 4.0:
+  https://male-cns.janelia.org/
+  https://creativecommons.org/licenses/by/4.0/
+  See docs/attribution.md for processing changes. Data is obtained separately.
+
+Stockfish 19 Lite teacher engine:
+  Stockfish 19 (https://github.com/official-stockfish/Stockfish) and
+  stockfish.js 19.0.1 by Nathan Rugg (https://github.com/nmrugg/stockfish.js),
+  licensed under GPL-3.0. WASM binaries are copied into web-app/public/engine/
+  at npm install time and are not committed to this repository.
+
+Chess piece images (web-app/public/pieces/):
+  cburnett (Colin M.L. Burnett, GPLv2+) and merida (Armando Hernandez Marroquin,
+  GPLv2+) sourced via lichess-org/lila. The CC BY-NC-SA 4.0 piece sets (staunty,
+  maestro) from Chess_review are intentionally excluded to maintain strict
+  GPL-3.0-only license compatibility.
+
+Legacy ShogiLens board components and hitomoji piece images from Fly Shogi
+retain their original notices in web/vendor/shogilens/ and web/pieces/hitomoji/.

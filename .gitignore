@@ -4,6 +4,11 @@
 /target/
 /.venv/
 /node_modules/
+/web-app/node_modules/
+/web-app/.next/
+/web-app/public/engine/
+/web-app/playwright-report/
+/web-app/test-results/
 __pycache__/
 *.pyc
 .DS_Store

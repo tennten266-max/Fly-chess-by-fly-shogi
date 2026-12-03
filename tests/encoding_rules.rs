@@ -1,63 +1,60 @@
-use fly_shogi_lab::{
-    encoding,
-    lif::{Graph, Simulation, simulate},
-};
-use rsshogi::{
-    board,
-    labels::policy::CompactMoveLabel,
-    types::{Color, HandPiece},
-};
+use fly_chess_lab::{encoding, moves};
+use shakmaty::{CastlingMode, Chess, Color, Position, Square, fen::Fen};
 
 #[test]
-fn captures_promotion_and_drop_preserve_rule_state() {
-    let mut p = board::hirate_position();
-    for usi in ["7g7f", "3c3d", "8h2b+", "3a2b", "B*4e"] {
-        let mut legal = board::Move32List::new();
-        board::generate_legal_all_move32(&p, &mut legal);
-        let mut labels = std::collections::HashSet::new();
-        for &m in legal.iter() {
-            let l = CompactMoveLabel::from_move32(m, p.turn()).unwrap().raw();
-            assert!(l < 1496 && labels.insert(l));
-        }
-        let mv = *legal
-            .iter()
-            .find(|m| m.to_string() == usi)
-            .expect("legal fixture move");
-        let before = encoding::encode(&p);
-        p.apply_move32(mv);
-        assert_ne!(before, encoding::encode(&p));
-        assert_eq!(
-            encoding::encode(&p),
-            encoding::encode(&board::position_from_sfen(&p.to_sfen_flipped(None)).unwrap())
-        );
+fn chess_encoding_and_move_labels_cover_special_rules() {
+    // Castling + en passant + promotion + check
+    let fen: Fen = "r3k2r/1P6/8/3pP3/8/8/8/R3K2R w KQkq d6 12 20".parse().unwrap();
+    let pos: Chess = fen.into_position(CastlingMode::Standard).unwrap();
+
+    let bits = encoding::encode_categorical(&pos, Some((Square::D7, Square::D5)));
+    assert_eq!(bits.len(), encoding::CATEGORICAL_DIM);
+    // Castling rights KQkq all 1
+    assert_eq!(&bits[768..772], &[1, 1, 1, 1]);
+    // En passant file d = 3
+    assert_eq!(bits[772 + 3], 1);
+    // Halfmove 12 -> >=10 active, >=20 inactive
+    assert_eq!(bits[782], 1);
+    assert_eq!(bits[783], 0);
+
+    // Every legal move maps to a valid, unique compact label in 0..NUM_MOVE_LABELS
+    let legal = pos.legal_moves();
+    let mut seen = std::collections::HashSet::new();
+    for m in &legal {
+        let lbl = moves::move_to_label(m, pos.turn()).expect("legal move must have label");
+        assert!(lbl < moves::NUM_MOVE_LABELS);
+        assert!(seen.insert(lbl), "duplicate label {lbl}");
     }
-    assert_eq!(p.hand(Color::BLACK).count(HandPiece::BISHOP), 0);
-    assert_eq!(p.hand(Color::WHITE).count(HandPiece::BISHOP), 1);
-    // White is now to move; bishop hand segment starts after P,L,N,S.
-    assert_eq!(&encoding::encode(&p)[831..833], &[1, 0]);
 }
 
 #[test]
-fn no_drive_has_no_hidden_activity() {
-    let graph = Graph {
-        ids: vec![10, 20],
-        offsets: vec![0, 1, 2],
-        targets: vec![1, 0],
-        weights: vec![1000, 1000],
-    };
-    let cfg = Simulation {
-        steps: 1200,
-        direct: vec![0],
-        active: vec![false],
-        rate_hz: 150.0,
-        seed: 101,
-        outputs: vec![1],
-        disconnected: false,
-        events: None,
-        trace: false,
-    };
-    let result = simulate(&graph, &cfg).unwrap();
-    assert_eq!(result.counts, [0, 0]);
-    assert_eq!(result.output_z, [0.0]);
-    assert_eq!(result.stimulus_events, 0);
+fn check_bit_activates_when_king_is_in_check() {
+    let fen: Fen = "4k3/8/8/8/8/8/4r3/4K3 w - - 0 1".parse().unwrap();
+    let pos: Chess = fen.into_position(CastlingMode::Standard).unwrap();
+    assert!(pos.is_check());
+    let bits = encoding::encode_categorical(&pos, None);
+    assert_eq!(bits[790], 1);
+    assert_eq!(encoding::encode(&pos)[64 * 7 + 22], 1);
+}
+
+#[test]
+fn black_and_white_castling_labels_align_after_turn_mirroring() {
+    let w_fen: Fen = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1".parse().unwrap();
+    let w_pos: Chess = w_fen.into_position(CastlingMode::Standard).unwrap();
+    let w_oo = moves::parse_uci_legal(&w_pos, "e1g1").unwrap();
+    let w_ooo = moves::parse_uci_legal(&w_pos, "e1c1").unwrap();
+
+    let b_fen: Fen = "r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1".parse().unwrap();
+    let b_pos: Chess = b_fen.into_position(CastlingMode::Standard).unwrap();
+    let b_oo = moves::parse_uci_legal(&b_pos, "e8g8").unwrap();
+    let b_ooo = moves::parse_uci_legal(&b_pos, "e8c8").unwrap();
+
+    assert_eq!(
+        moves::move_to_label(&w_oo, Color::White),
+        moves::move_to_label(&b_oo, Color::Black)
+    );
+    assert_eq!(
+        moves::move_to_label(&w_ooo, Color::White),
+        moves::move_to_label(&b_ooo, Color::Black)
+    );
 }

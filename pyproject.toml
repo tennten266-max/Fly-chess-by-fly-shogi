@@ -1,12 +1,11 @@
 [project]
-name = "fly-meijin"
+name = "fly-chess"
 version = "0.1.0"
-description = "A MaleCNS shogi demo with L-BFGS-B and dopamine-inspired synaptic learning"
+description = "A MaleCNS chess AI with L-BFGS-B and dopamine-inspired synaptic learning, adapted from Fly Shogi"
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "cshogi==1.0.4",
+    "chess>=1.10,<2",
     "numpy>=2.2,<3",
-    "onnxruntime>=1.30,<2",
     "pyarrow>=20,<24",
     "scipy>=1.16,<2",
 ]

@@ -1,38 +1,44 @@
-//! Keep legality and both label formats authoritative in rsshogi.
-use rsshogi::{board, labels::policy::CompactMoveLabel};
+//! Export legal chess move compact labels for a JSONL file of FEN positions.
+use fly_chess_lab::moves;
 use serde_json::{Value, json};
+use shakmaty::{CastlingMode, Chess, Position, fen::Fen};
 use std::{
     error::Error,
-    fs,
+    fs::File,
     io::{BufRead, BufReader, BufWriter, Write},
+    path::Path,
 };
+
 fn main() -> Result<(), Box<dyn Error>> {
-    let a: Vec<_> = std::env::args().collect();
-    if a.len() != 3 {
+    let args: Vec<_> = std::env::args().collect();
+    if args.len() != 3 {
         return Err("Usage: export-policy-labels INPUT_JSONL OUTPUT_JSONL".into());
     }
-    let mut out = BufWriter::new(
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&a[2])?,
-    );
-    for line in BufReader::new(fs::File::open(&a[1])?).lines() {
-        let mut r: Value = serde_json::from_str(&line?)?;
-        let p = board::position_from_sfen(r["sfen"].as_str().ok_or("Missing SFEN")?)?;
-        let mut moves = board::Move32List::new();
-        board::generate_legal_all_move32(&p, &mut moves);
-        r["legal_labels"] = json!(
-            moves
-                .iter()
-                .map(|&m| {
-                    let compact = CompactMoveLabel::from_move32(m, p.turn()).unwrap();
-                    (compact.raw(), compact.expand().raw(), m.to_string())
-                })
-                .collect::<Vec<_>>()
-        );
-        writeln!(out, "{r}")?;
+    let reader = BufReader::new(File::open(Path::new(&args[1]))?);
+    let mut writer = BufWriter::new(File::create(Path::new(&args[2]))?);
+    for (line_no, line) in reader.lines().enumerate() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut row: Value = serde_json::from_str(&line)?;
+        let fen_str = row["fen"]
+            .as_str()
+            .ok_or_else(|| format!("Missing fen on line {}", line_no + 1))?;
+        let fen: Fen = fen_str.parse()?;
+        let pos: Chess = fen.into_position(CastlingMode::Standard)?;
+        let legal_labels: Vec<_> = pos
+            .legal_moves()
+            .iter()
+            .map(|m| {
+                let label = moves::move_to_label(m, pos.turn()).expect("valid compact label");
+                let uci = moves::move_to_uci(m);
+                json!([label, uci])
+            })
+            .collect();
+        row["legal_labels"] = Value::Array(legal_labels);
+        writeln!(writer, "{row}")?;
     }
-    out.flush()?;
+    writer.flush()?;
     Ok(())
 }

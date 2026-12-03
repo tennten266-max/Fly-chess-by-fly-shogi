@@ -1,129 +1,142 @@
-use rsshogi::{
-    board::Position,
-    types::{Color, HandPiece, Piece, Square},
-};
+//! Turn-relative chess position encoder for the MaleCNS spiking neural network.
+//! Adapted from Fly Shogi's fixed categorical encoding to represent 64 squares,
+//! 6 piece types x 2 sides, castling rights, en passant, side-to-move,
+//! halfmove clock, check state, and optional previous move.
+use crate::moves::normalize_square;
+use shakmaty::{CastlingSide, Chess, Color, Position, Role, Square};
 
-pub const DIM: usize = 868;
-pub const CATEGORICAL_DIM: usize = 81 * 28 + 58;
-pub const HAND_CAPS: [usize; 7] = [9, 4, 4, 4, 2, 2, 4];
+/// Compact non-categorical feature dimension:
+/// 64 * 7 (own, P, N, B, R, Q, K) + 4 castling + 8 ep + 2 turn + 8 halfmove + 1 check = 471.
+pub const DIM: usize = 64 * 7 + 4 + 8 + 2 + 8 + 1;
 
-/// Turn-relative square-major bits: own, P,L,N,S,B,R,G,K, promoted.
-pub fn encode(position: &Position) -> [u8; DIM] {
-    let mut bits = [0; DIM];
-    for sq in Square::iter() {
-        let piece = position.piece_on(sq);
-        if piece == Piece::NONE {
-            continue;
-        }
-        let normalized = if position.turn() == Color::WHITE {
-            sq.flip()
-        } else {
-            sq
-        };
-        let offset = normalized.to_index() * 10;
-        bits[offset] = u8::from(piece.color() == position.turn());
-        bits[offset + piece.piece_type().demote().to_index()] = 1;
-        bits[offset + 9] = u8::from(piece.piece_type().is_promoted());
+/// Fixed categorical feature dimension:
+/// 64 * 12 (own/opp x 6 roles) + 4 castling + 8 ep + 2 turn + 8 halfmove + 1 check
+/// + 64 last_from + 64 last_to = 919.
+pub const CATEGORICAL_DIM: usize = 64 * 12 + 4 + 8 + 2 + 8 + 1 + 64 + 64;
+
+const HALFMOVE_THRESHOLDS: [u32; 8] = [10, 20, 30, 40, 50, 60, 75, 90];
+
+#[inline]
+fn role_index(role: Role) -> usize {
+    match role {
+        Role::Pawn => 0,
+        Role::Knight => 1,
+        Role::Bishop => 2,
+        Role::Rook => 3,
+        Role::Queen => 4,
+        Role::King => 5,
     }
-    let mut offset = 810;
-    for color in [position.turn(), !position.turn()] {
-        for (hp, cap) in HandPiece::iter().zip(HAND_CAPS) {
-            let count = (position.hand(color).count(hp) as usize).min(cap);
-            bits[offset..offset + count].fill(1);
-            offset += cap;
+}
+
+fn write_state_features(pos: &Chess, out: &mut [u8]) {
+    let turn = pos.turn();
+    let castles = pos.castles();
+    // 4 turn-relative castling rights: own K, own Q, opp K, opp Q
+    out[0] = u8::from(castles.has(turn, CastlingSide::KingSide));
+    out[1] = u8::from(castles.has(turn, CastlingSide::QueenSide));
+    out[2] = u8::from(castles.has(!turn, CastlingSide::KingSide));
+    out[3] = u8::from(castles.has(!turn, CastlingSide::QueenSide));
+
+    // 8 en passant target file bits (files a..h are preserved under vertical flip)
+    if let Some(ep) = pos.legal_ep_square() {
+        out[4 + ep.file() as usize] = 1;
+    }
+
+    // 2 side-to-move bits
+    out[12] = u8::from(turn == Color::White);
+    out[13] = u8::from(turn == Color::Black);
+
+    // 8 halfmove clock thermometer bits
+    let halfmoves = pos.halfmoves();
+    for (i, &thr) in HALFMOVE_THRESHOLDS.iter().enumerate() {
+        if halfmoves >= thr {
+            out[14 + i] = 1;
         }
     }
+
+    // 1 check indicator
+    out[22] = u8::from(pos.is_check());
+}
+
+/// Turn-relative square-major compact bits: [own, P, N, B, R, Q, K] + state features.
+pub fn encode(pos: &Chess) -> [u8; DIM] {
+    let mut bits = [0u8; DIM];
+    let turn = pos.turn();
+    let board = pos.board();
+    for sq in Square::ALL {
+        if let Some(piece) = board.piece_at(sq) {
+            let norm = normalize_square(sq, turn) as usize;
+            let offset = norm * 7;
+            bits[offset] = u8::from(piece.color == turn);
+            bits[offset + 1 + role_index(piece.role)] = 1;
+        }
+    }
+    write_state_features(pos, &mut bits[64 * 7..]);
     bits
 }
 
-/// A fixed conjunction of square, ownership, base type and promotion; no learned encoder.
-pub fn encode_categorical(position: &Position) -> [u8; CATEGORICAL_DIM] {
-    let mut bits = [0; CATEGORICAL_DIM];
-    for sq in Square::iter() {
-        let piece = position.piece_on(sq);
-        if piece == Piece::NONE {
-            continue;
+/// Fixed conjunction of square, ownership, and piece type + game state + optional last move.
+pub fn encode_categorical(pos: &Chess, last_move: Option<(Square, Square)>) -> [u8; CATEGORICAL_DIM] {
+    let mut bits = [0u8; CATEGORICAL_DIM];
+    let turn = pos.turn();
+    let board = pos.board();
+    for sq in Square::ALL {
+        if let Some(piece) = board.piece_at(sq) {
+            let norm = normalize_square(sq, turn) as usize;
+            let side = usize::from(piece.color != turn);
+            bits[norm * 12 + side * 6 + role_index(piece.role)] = 1;
         }
-        let normalized = if position.turn() == Color::WHITE {
-            sq.flip()
-        } else {
-            sq
-        };
-        let kind = piece.piece_type();
-        let category = kind.demote().to_index() - 1 + if kind.is_promoted() { 8 } else { 0 };
-        let side = usize::from(piece.color() != position.turn());
-        bits[normalized.to_index() * 28 + side * 14 + category] = 1;
     }
-    bits[81 * 28..].copy_from_slice(&encode(position)[810..]);
+    write_state_features(pos, &mut bits[768..791]);
+    if let Some((from, to)) = last_move {
+        let nf = normalize_square(from, turn) as usize;
+        let nt = normalize_square(to, turn) as usize;
+        bits[791 + nf] = 1;
+        bits[791 + 64 + nt] = 1;
+    }
     bits
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsshogi::{board, labels::policy::CompactMoveLabel};
+    use shakmaty::fen::Fen;
+
     #[test]
-    fn initial_and_flipped_match() {
-        let p = board::hirate_position();
-        let bits = encode(&p);
-        assert_eq!(bits.iter().map(|&b| b as usize).sum::<usize>(), 60);
-        let categorical = encode_categorical(&p);
-        assert_eq!(categorical.iter().map(|&b| b as usize).sum::<usize>(), 40);
-        assert_eq!(
-            categorical,
-            encode_categorical(&board::position_from_sfen(&p.to_sfen_flipped(None)).unwrap())
-        );
-        assert_eq!(
-            bits,
-            encode(&board::position_from_sfen(&p.to_sfen_flipped(None)).unwrap())
-        );
-        let mut moves = board::Move32List::new();
-        board::generate_legal_all_move32(&p, &mut moves);
-        let mut labels: Vec<_> = moves
-            .iter()
-            .map(|&m| CompactMoveLabel::from_move32(m, p.turn()).unwrap().raw())
-            .collect();
-        labels.sort_unstable();
-        labels.dedup();
-        assert_eq!(labels.len(), 30);
-        assert!(labels.iter().all(|&l| l < 1496));
+    fn initial_position_counts_and_symmetry() {
+        let pos = Chess::default();
+        let cat = encode_categorical(&pos, None);
+        // 32 pieces + 4 castling rights + 1 side-to-move = 37 active features
+        assert_eq!(cat.iter().map(|&b| b as usize).sum::<usize>(), 37);
+
+        let compact = encode(&pos);
+        // 16 own bits + 32 role bits + 4 castling + 1 side-to-move = 53
+        assert_eq!(compact.iter().map(|&b| b as usize).sum::<usize>(), 53);
+
+        // Mirrored Black-to-move initial position has identical board/castling features
+        let b_fen: Fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 1"
+            .parse()
+            .unwrap();
+        let b_pos: Chess = b_fen.into_position(shakmaty::CastlingMode::Standard).unwrap();
+        let b_cat = encode_categorical(&b_pos, None);
+        assert_eq!(&cat[..780], &b_cat[..780]);
+        assert_eq!(cat[780], 1);
+        assert_eq!(b_cat[781], 1);
     }
+
     #[test]
-    fn every_piece_and_side_is_distinct_and_normalizes() {
-        let mut seen = std::collections::HashSet::new();
-        let mut categorical_seen = std::collections::HashSet::new();
-        for symbol in [
-            "P", "L", "N", "S", "B", "R", "G", "+P", "+L", "+N", "+S", "+B", "+R",
-        ] {
-            for s in [symbol.to_owned(), symbol.to_lowercase()] {
-                let p =
-                    board::position_from_sfen(&format!("4k4/9/9/9/4{s}4/9/9/9/4K4 b - 1")).unwrap();
-                let bits = encode(&p);
-                assert!(seen.insert(bits));
-                let categorical = encode_categorical(&p);
-                assert!(categorical_seen.insert(categorical));
-                assert_eq!(
-                    categorical,
-                    encode_categorical(
-                        &board::position_from_sfen(&p.to_sfen_flipped(None)).unwrap()
-                    )
-                );
-                assert_eq!(
-                    bits,
-                    encode(&board::position_from_sfen(&p.to_sfen_flipped(None)).unwrap())
-                );
-            }
-        }
-    }
-    #[test]
-    fn pawn_cap_changes_input_only() {
-        let make =
-            |n| board::position_from_sfen(&format!("4k4/9/9/9/9/9/9/9/4K4 b {n}P 1")).unwrap();
-        assert_ne!(encode(&make(8)), encode(&make(9)));
-        assert_eq!(encode(&make(9)), encode(&make(18)));
-        assert_eq!(make(18).hand(Color::BLACK).count(HandPiece::PAWN), 18);
-        let p = board::position_from_sfen("4k4/9/9/9/9/9/9/9/4K4 b 2R2B4G4S4N4L9P 1").unwrap();
-        assert_eq!(encode(&p)[810..839], [1; 29]);
-        assert_eq!(encode(&p)[839..], [0; 29]);
+    fn state_and_last_move_features_encode_correctly() {
+        let fen: Fen = "r3k2r/8/8/3pP3/8/8/8/R3K2R w Kq d6 52 30".parse().unwrap();
+        let pos: Chess = fen.into_position(shakmaty::CastlingMode::Standard).unwrap();
+        let cat = encode_categorical(&pos, Some((Square::D7, Square::D5)));
+        // Own kingside (K) = 1, own queenside (Q) = 0, opp kingside (k) = 0, opp queenside (q) = 1
+        assert_eq!(&cat[768..772], &[1, 0, 0, 1]);
+        // En passant file d = index 3
+        assert_eq!(cat[772 + 3], 1);
+        // Halfmove 52 -> thresholds 10, 20, 30, 40, 50 are active (5 bits)
+        assert_eq!(&cat[782..790], &[1, 1, 1, 1, 1, 0, 0, 0]);
+        // Last move d7 -> d5
+        assert_eq!(cat[791 + Square::D7 as usize], 1);
+        assert_eq!(cat[791 + 64 + Square::D5 as usize], 1);
     }
 }

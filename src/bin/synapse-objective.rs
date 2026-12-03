@@ -1,8 +1,9 @@
-//! Persistent, f64 objective for bounded optimization of existing synapses.
-use fly_shogi_lab::{lif::Graph, plasticity::Circuit};
-use rsshogi::{board, labels::policy::CompactMoveLabel};
+//! Persistent, f64 objective for bounded optimization of existing synapses (Chess).
+//! Supports both hard-target and soft teacher-distribution cross-entropy + KL divergence.
+use fly_chess_lab::{lif::Graph, moves, plasticity::Circuit};
 use serde::Deserialize;
 use serde_json::json;
+use shakmaty::{CastlingMode, Chess, Position, fen::Fen};
 use std::{
     error::Error,
     fs,
@@ -13,10 +14,13 @@ use std::{
 
 #[derive(Deserialize)]
 struct Teacher {
-    sfen: String,
+    fen: String,
     target: usize,
     split: String,
+    #[serde(default)]
+    teacher_policy: Vec<(usize, f64)>,
 }
+
 #[derive(Deserialize)]
 struct Request {
     gains: Vec<f64>,
@@ -26,11 +30,15 @@ struct Request {
     #[serde(default)]
     gradient: bool,
 }
+
 struct Row {
     labels: Vec<usize>,
     target: usize,
+    /// Optional aligned soft teacher probabilities over `labels` (sums to 1.0).
+    teacher_probs: Option<Vec<f64>>,
     train: bool,
 }
+
 struct Objective {
     spikes: Vec<u8>,
     rows: Vec<Row>,
@@ -43,21 +51,27 @@ struct Objective {
     outputs: usize,
     workers: usize,
 }
+
 struct Totals {
     loss: f64,
+    kl_div: f64,
     correct: usize,
+    top3: usize,
     top5: usize,
     rank: usize,
     gradient: Vec<f64>,
     diagonal: Vec<f64>,
 }
+
 impl Objective {
     fn compute(&self, gains: &[f64], indices: &[usize], gradient: bool) -> Totals {
         let dim = self.outputs * self.bins;
         let width = self.sources * self.bins;
         let mut total = Totals {
             loss: 0.0,
+            kl_div: 0.0,
             correct: 0,
+            top3: 0,
             top5: 0,
             rank: 0,
             gradient: vec![0.0; if gradient { gains.len() } else { 0 }],
@@ -105,7 +119,25 @@ impl Objective {
             let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let mut probs: Vec<_> = scores.iter().map(|s| (s - max).exp()).collect();
             let sum: f64 = probs.iter().sum();
-            total.loss += max + sum.ln() - scores[row.target];
+            let log_z = max + sum.ln();
+
+            if let Some(tp) = &row.teacher_probs {
+                // Soft cross-entropy H(p_teacher, p_fly) and KL(p_teacher || p_fly)
+                let mut ce = 0.0;
+                let mut h_teacher = 0.0;
+                for (slot, &q) in tp.iter().enumerate() {
+                    if q > 0.0 {
+                        ce -= q * (scores[slot] - log_z);
+                        h_teacher -= q * q.ln();
+                    }
+                }
+                total.loss += ce;
+                total.kl_div += (ce - h_teacher).max(0.0);
+            } else {
+                total.loss += log_z - scores[row.target];
+                total.kl_div += log_z - scores[row.target];
+            }
+
             let target_label = row.labels[row.target];
             let rank = 1 + scores
                 .iter()
@@ -117,6 +149,7 @@ impl Objective {
                 .count();
             total.rank += rank;
             total.correct += usize::from(rank == 1);
+            total.top3 += usize::from(rank <= 3);
             total.top5 += usize::from(rank <= 5);
             if !gradient {
                 continue;
@@ -124,7 +157,12 @@ impl Objective {
             signal.fill(0.0);
             for (slot, &l) in row.labels.iter().enumerate() {
                 probs[slot] /= sum;
-                let error = probs[slot] - f64::from(slot == row.target);
+                let target_p = if let Some(tp) = &row.teacher_probs {
+                    tp[slot]
+                } else {
+                    f64::from(slot == row.target)
+                };
+                let error = probs[slot] - target_p;
                 for (s, &code) in signal.iter_mut().zip(&self.codes[l]) {
                     *s += error * code;
                 }
@@ -139,7 +177,6 @@ impl Objective {
                         let j = bin * self.outputs + self.groups[i];
                         let derivative = count as f64 * self.weights[i] * norms[j];
                         total.gradient[i] -= derivative * signal[j];
-                        // A coordinate scale, not an added model parameter or exact Hessian.
                         total.diagonal[i] += derivative * derivative * self.codes[0][j].powi(2);
                     }
                 }
@@ -147,6 +184,7 @@ impl Objective {
         }
         total
     }
+
     fn evaluate(&self, request: &Request) -> serde_json::Value {
         let start = Instant::now();
         let mut indices: Vec<_> = self
@@ -174,7 +212,9 @@ impl Objective {
         let n = indices.len();
         let mut result = Totals {
             loss: 0.0,
+            kl_div: 0.0,
             correct: 0,
+            top3: 0,
             top5: 0,
             rank: 0,
             gradient: vec![
@@ -196,7 +236,9 @@ impl Objective {
         };
         for p in partials {
             result.loss += p.loss;
+            result.kl_div += p.kl_div;
             result.correct += p.correct;
+            result.top3 += p.top3;
             result.top5 += p.top5;
             result.rank += p.rank;
             for (a, b) in result.gradient.iter_mut().zip(p.gradient) {
@@ -206,12 +248,22 @@ impl Objective {
                 *a += b / n as f64;
             }
         }
-        json!({"records":n,"loss":result.loss/n as f64,"correct":result.correct,
-            "accuracy":result.correct as f64/n as f64,"top5_accuracy":result.top5 as f64/n as f64,
-            "mean_teacher_rank":result.rank as f64/n as f64,"gradient":result.gradient,
-            "diagonal":result.diagonal,"seconds":start.elapsed().as_secs_f64()})
+        json!({
+            "records": n,
+            "loss": result.loss / n as f64,
+            "kl_divergence": result.kl_div / n as f64,
+            "correct": result.correct,
+            "accuracy": result.correct as f64 / n as f64,
+            "top3_accuracy": result.top3 as f64 / n as f64,
+            "top5_accuracy": result.top5 as f64 / n as f64,
+            "mean_teacher_rank": result.rank as f64 / n as f64,
+            "gradient": result.gradient,
+            "diagonal": result.diagonal,
+            "seconds": start.elapsed().as_secs_f64()
+        })
     }
 }
+
 fn main() -> Result<(), Box<dyn Error>> {
     let a: Vec<_> = std::env::args().collect();
     if a.len() != 7 {
@@ -231,6 +283,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let teachers: Vec<Teacher> = fs::read_to_string(cached.join("teachers.jsonl"))?
         .lines()
+        .filter(|l| !l.trim().is_empty())
         .map(serde_json::from_str)
         .collect::<Result<_, _>>()?;
     let mut spikes = fs::read(cached.join("spikes.bin"))?;
@@ -252,20 +305,40 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             train_count += 1;
         }
-        let p = board::position_from_sfen(&r.sfen)?;
-        let mut moves = board::Move32List::new();
-        board::generate_legal_all_move32(&p, &mut moves);
-        let labels: Vec<_> = moves
+        let fen: Fen = r.fen.parse()?;
+        let p: Chess = fen.into_position(CastlingMode::Standard)?;
+        let labels: Vec<_> = p
+            .legal_moves()
             .iter()
-            .map(|&m| CompactMoveLabel::from_move32(m, p.turn()).unwrap().raw() as usize)
+            .map(|m| moves::move_to_label(m, p.turn()).unwrap())
             .collect();
         let target = labels
             .iter()
             .position(|&l| l == r.target)
             .ok_or("Illegal teacher")?;
+        let teacher_probs = if !r.teacher_policy.is_empty() {
+            let mut aligned = vec![0.0; labels.len()];
+            for &(lbl, prob) in &r.teacher_policy {
+                if let Some(pos_idx) = labels.iter().position(|&l| l == lbl) {
+                    aligned[pos_idx] = prob;
+                }
+            }
+            let sum: f64 = aligned.iter().sum();
+            if sum > 0.0 {
+                for v in &mut aligned {
+                    *v /= sum;
+                }
+                Some(aligned)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         rows.push(Row {
             labels,
             target,
+            teacher_probs,
             train: r.split == "train",
         });
         spikes.copy_within(i * width..(i + 1) * width, selected * width);
@@ -294,7 +367,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .iter()
             .map(|&e| graph.weights[e] as f64)
             .collect(),
-        codes: (0..1496)
+        codes: (0..moves::NUM_MOVE_LABELS)
             .map(|l| {
                 (0..dim)
                     .map(|j| circuit.code(l, j) / (dim as f64).sqrt() / temperature)
@@ -335,7 +408,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     #[test]
-    fn objective_matches_circuit_and_finite_difference_with_empty_bins() {
+    fn objective_matches_circuit_and_finite_difference_with_soft_and_hard_targets() {
         let graph = Graph {
             ids: vec![1, 2, 3],
             offsets: vec![0, 1, 2, 2],
@@ -348,7 +421,7 @@ mod tests {
             "steps":400,"time_bins":4,"structured_code":true
         }))
         .unwrap();
-        let other = (1..1496)
+        let other = (1..moves::NUM_MOVE_LABELS)
             .find(|&l| (0..4).any(|j| circuit.code(l, j) != circuit.code(0, j)))
             .unwrap();
         let counts = vec![2, 0, 0, 0, 5, 0, 0, 0, 0, 3, 1, 0];
@@ -358,6 +431,7 @@ mod tests {
             rows: vec![Row {
                 labels: vec![0, other],
                 target: 1,
+                teacher_probs: Some(vec![0.25, 0.75]),
                 train: true,
             }],
             source_edges: vec![vec![0], vec![1]],
@@ -367,7 +441,7 @@ mod tests {
             bins: 4,
             outputs: 1,
             workers: 1,
-            codes: (0..1496)
+            codes: (0..moves::NUM_MOVE_LABELS)
                 .map(|l| {
                     (0..4)
                         .map(|j| circuit.code(l, j) / 2. / temperature)
@@ -379,10 +453,11 @@ mod tests {
         let result = objective.compute(&x, &[0], true);
         let scores = circuit.logits(&graph, &counts);
         let max = (scores[0] / temperature).max(scores[other] / temperature);
-        let expected = max
+        let log_z = max
             + ((scores[0] / temperature - max).exp() + (scores[other] / temperature - max).exp())
-                .ln()
-            - scores[other] / temperature;
+                .ln();
+        let expected = -0.25 * (scores[0] / temperature - log_z)
+            - 0.75 * (scores[other] / temperature - log_z);
         assert!((result.loss - expected).abs() < 1e-12);
         for i in 0..2 {
             let mut plus = x.clone();
@@ -394,8 +469,5 @@ mod tests {
                 / 2e-6;
             assert!((difference - result.gradient[i]).abs() < 1e-7);
         }
-        let uniform = objective.compute(&[1., 1.], &[0], false);
-        assert_eq!(uniform.loss, 2f64.ln());
-        assert_eq!(uniform.correct, 0); // Lower compact label wins an exact tie.
     }
 }

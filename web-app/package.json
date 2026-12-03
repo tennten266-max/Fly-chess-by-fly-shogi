@@ -1,0 +1,37 @@
+{
+  "name": "fly-chess-web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Fly Chess UI (adapted from Chess_review) with MaleCNS spiking neural network & Stockfish 19 Lite teacher.",
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "postinstall": "node scripts/copy-engine.mjs",
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build"
+  },
+  "dependencies": {
+    "chess.js": "1.4.0",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "recharts": "3.11.0",
+    "stockfish": "19.0.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "22.20.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "eslint": "9.39.5",
+    "eslint-config-next": "16.4.6",
+    "typescript": "5.9.3",
+    "vitest": "5.1.1"
+  }
+}
