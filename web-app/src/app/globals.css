@@ -1,33 +1,13 @@
 :root {
-  --bg: #312e2b;
-  --bg-deep: #262421;
-  --panel: #262522;
-  --panel-2: #21201d;
-  --panel-hover: #3c3a37;
-  --border: #3d3a37;
-  --text: #ffffff;
-  --text-2: #c3c2c1;
-  --text-3: #8b8987;
-  --green: #81b64c;
-  --green-hover: #a3d160;
-  --green-shadow: #45753c;
-  --row-alt: #2a2926;
-  --current-move: #4b4847;
-  --white-bar: #ffffff;
-  --black-bar: #403d39;
-  --radius: 6px;
-  --font: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Hiragino Sans", "Noto Sans JP", Arial, sans-serif;
-  /* aliases used by review / analysis components */
-  --bg-card: #2b2926;
-  --bg-hover: #3c3a37;
-  --bg-active: #48453f;
-  --border-subtle: #3d3a37;
-  --text-primary: #ffffff;
-  --text-muted: #a7a6a2;
-  --text-subtle: #6f6d6a;
-  --accent: #81b64c;
-  --radius-sm: 4px;
-  --radius-md: 8px;
+  color-scheme: dark;
+  /* Fly Shogi palette (web/style.css) */
+  --bg: #0b1114;
+  --ink: #d5e0da;
+  --muted: #71877c;
+  --gold: #efc46e;
+  --mint: #99e4c8;
+  --coral: #f3997c;
+  --font: "Segoe UI", "Yu Gothic UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
 }
 
 * {
@@ -39,113 +19,40 @@ body {
   margin: 0;
   padding: 0;
   min-height: 100%;
-  max-width: 100%;
-  overflow-x: clip;
   background: var(--bg);
-  color: var(--text);
-  font-family: var(--font);
-  font-size: 14px;
+  color: var(--ink);
+  font: 13px var(--font);
   -webkit-font-smoothing: antialiased;
 }
 
 button {
-  font-family: inherit;
-}
-
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-thumb {
-  background: #4a4744;
-  border-radius: 4px;
-}
-::-webkit-scrollbar-track {
+  font: inherit;
+  border: 0;
   background: transparent;
+  color: var(--muted);
+  cursor: pointer;
 }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 14px;
-  border: none;
-  border-radius: 5px;
-  background: #3c3a37;
-  color: var(--text-2);
-  font-weight: 600;
-  font-size: 14px;
-  cursor: pointer;
-  box-shadow: 0 2px 0 0 rgba(0, 0, 0, 0.35);
-  transition: background 0.12s, color 0.12s, transform 0.05s;
-}
-.btn:hover {
-  background: #4a4744;
-  color: #fff;
-}
-.btn:active {
-  transform: translateY(1px);
-  box-shadow: 0 1px 0 0 rgba(0, 0, 0, 0.35);
-}
-.btn:disabled {
-  opacity: 0.5;
+button:disabled {
+  opacity: 0.3;
   cursor: default;
 }
 
-.btn-primary {
-  background: var(--green);
-  color: #fff;
-  box-shadow: 0 4px 0 0 var(--green-shadow);
-  font-weight: 800;
-  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.2);
-}
-.btn-primary:hover {
-  background: var(--green-hover);
-}
-.btn-primary:active {
-  box-shadow: 0 2px 0 0 var(--green-shadow);
-  transform: translateY(2px);
+button:hover:not(:disabled) {
+  color: var(--ink);
+  background: #ffffff08;
 }
 
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-2);
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s;
-}
-.icon-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #fff;
-}
-.btn svg,
-.icon-btn svg {
-  flex-shrink: 0;
+button:focus-visible {
+  outline: 2px solid var(--mint);
+  outline-offset: 3px;
 }
 
-input[type="range"] {
-  accent-color: var(--green);
-}
-
-select,
-input[type="number"],
-textarea {
-  background: var(--panel-2);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  font-family: inherit;
-}
-select,
-input[type="number"] {
-  height: 30px;
-  padding: 0 8px;
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

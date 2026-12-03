@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Play real head-to-head games between Fly Chess (MaleCNS spiking neural network
- * via fly-chess-demo Rust worker — NO Stockfish in Fly Chess decision-making)
+ * via fly-chess-demo Rust worker 窶・NO Stockfish in Fly Chess decision-making)
  * and Stockfish 19 Lite (at a configurable Skill Level / depth).
  *
  * Reports actual measured wins, draws, losses, score rate, mean inference time,
@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const require = createRequire(import.meta.url);
-const { Chess } = require(path.join(ROOT, "web-app/node_modules/chess.js"));
+const { Chess } = require(path.join(ROOT, "node_modules/chess.js"));
 
 function parseArgs(argv) {
   const args = {
@@ -73,7 +73,7 @@ function createFlyWorker(graph, metadata, model, atlas) {
 }
 
 async function createStockfishOpponent(skillLevel, depth) {
-  const sfPath = path.join(ROOT, "web-app/node_modules/stockfish/bin/stockfish-19-lite-single.js");
+  const sfPath = path.join(ROOT, "node_modules/stockfish/bin/stockfish-19-lite-single.js");
   const initEngine = require(sfPath);
   let lineHandler = null;
   const sf = initEngine();

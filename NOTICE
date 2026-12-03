@@ -21,17 +21,17 @@ MaleCNS biological connectome data:
   https://creativecommons.org/licenses/by/4.0/
   See docs/attribution.md for processing changes. Data is obtained separately.
 
-Stockfish 19 Lite teacher engine:
+Stockfish 19 Lite teacher engine (training / benchmarking tools only):
   Stockfish 19 (https://github.com/official-stockfish/Stockfish) and
   stockfish.js 19.0.1 by Nathan Rugg (https://github.com/nmrugg/stockfish.js),
-  licensed under GPL-3.0. WASM binaries are copied into web-app/public/engine/
-  at npm install time and are not committed to this repository.
+  licensed under GPL-3.0. Installed via the repository-root package.json for the
+  teacher-data and benchmark scripts; not used by the game UI or game backend,
+  and not committed to this repository.
 
 Chess piece images (web-app/public/pieces/):
-  cburnett (Colin M.L. Burnett, GPLv2+) and merida (Armando Hernandez Marroquin,
-  GPLv2+) sourced via lichess-org/lila. The CC BY-NC-SA 4.0 piece sets (staunty,
-  maestro) from Chess_review are intentionally excluded to maintain strict
-  GPL-3.0-only license compatibility.
+  cburnett (Colin M.L. Burnett, GPLv2+) sourced via lichess-org/lila. The
+  CC BY-NC-SA 4.0 piece sets (staunty, maestro) from Chess_review are
+  intentionally excluded to maintain strict GPL-3.0-only license compatibility.
 
 Legacy ShogiLens board components and hitomoji piece images from Fly Shogi
 retain their original notices in web/vendor/shogilens/ and web/pieces/hitomoji/.

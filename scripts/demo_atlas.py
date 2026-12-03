@@ -17,9 +17,10 @@ def build_atlas(data_root, graph, model):
         raise ValueError("Atlas annotations do not match graph IDs")
     circuit = json.loads(model.read_text(encoding="utf-8"))
     kc, mbon = set(circuit["kc"]), set(circuit["mbon"])
+    dan = {i for i, r in enumerate(rows) if r.get("class") == "DAN"}
     # Soma coordinates are biological data. No invented locations for missing somata.
     available = [i for i, r in enumerate(rows) if r["somaLocation"] and not r["superclass"].startswith("vnc") and r["somaLocation"][2] < 65000]
-    selected = set(available[::max(1, len(available) // 5500)]) | ((kc | mbon) & set(available))
+    selected = set(available[::max(1, len(available) // 5500)]) | ((kc | mbon | dan) & set(available))
     coords = np.array([rows[i]["somaLocation"] for i in available])
     low, high = coords.min(axis=0), coords.max(axis=0)
     center, scale = (low + high) / 2, (high - low).max() / 2
@@ -27,7 +28,7 @@ def build_atlas(data_root, graph, model):
     for i in sorted(selected):
         r = rows[i]
         p = ((np.array(r["somaLocation"]) - center) / scale).round(5).tolist()
-        group = "mbon" if i in mbon else "kc" if i in kc else "other"
+        group = "mbon" if i in mbon else "kc" if i in kc else "dan" if i in dan else "other"
         nodes.append({"index": i, "id": str(r["bodyId"]), "p": p, "group": group})
     return {"nodes": nodes, "total_neurons": n, "source": source.name,
             "geometry": "MaleCNS v1.0 somaLocation; brain sample; missing somata omitted",

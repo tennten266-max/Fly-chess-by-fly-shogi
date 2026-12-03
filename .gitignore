@@ -13,3 +13,6 @@ __pycache__/
 *.pyc
 .DS_Store
 Thumbs.db
+/web-app/tsconfig.tsbuildinfo
+/web-app/AGENTS.md
+/web-app/CLAUDE.md

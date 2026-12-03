@@ -200,7 +200,7 @@ def main():
             x = rng.normal(0.0, 0.24)
             y = rng.uniform(0.18, 0.42)
             z = rng.normal(0.0, 0.16)
-            group = "other"
+            group = "dan"
         nodes.append({
             "index": i,
             "id": str(int(ids[i])),

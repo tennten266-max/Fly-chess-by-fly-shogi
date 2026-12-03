@@ -8,17 +8,14 @@
 
 ```mermaid
 flowchart LR
-    subgraph UI["web-app (Next.js 16 + React 19, Chess_review 完全再現)"]
-        Board["Board.tsx / MoveList / EvalBar / PlayerBar"]
-        SFWorker["Stockfish 19 Lite Web Worker (教師解析・報酬計算)"]
-        BrainCanvas["BrainCanvas.tsx (Fly Shogi brain.js 移植)"]
-        Modes["5モード: 対局 / Stockfish教師 / 学習 / 神経観察 / 比較"]
+    subgraph UI["web-app (Next.js 16 + React 19) — 対局画面"]
+        Brain["左: BrainCanvas / BrainDetails (記録スパイクのみ描画)"]
+        Board["右: Board.tsx (Chess_review 盤面) + 再対局 / 投了"]
+        Game["lib/game/game.ts (白黒ランダム割当・合法手・終局判定)"]
     end
 
-    subgraph Backend["Python オーケストレーション (scripts/serve_demo.py)"]
-        HTTP["HTTP API (/api/*)"]
-        TrainMgr["学習ジョブ管理 (L-BFGS-B / Dopamine / Teacher生成)"]
-        EvalMgr["評価・比較エンドポイント"]
+    subgraph Backend["scripts/serve_demo.py (Stockfish 不使用)"]
+        HTTP["GET /api/info · GET /api/atlas · POST /api/think"]
     end
 
     subgraph RustCore["Rust スパイキング神経回路エンジン (src/)"]
@@ -29,12 +26,18 @@ flowchart LR
         Dopamine["src/dopamine.rs (非負ドーパミン局所学習則)"]
     end
 
+    subgraph Tools["CLI 学習ツール (対局とは別プロセス)"]
+        SF["Stockfish 19 Lite: prepare_teacher.mjs / match_stockfish.mjs"]
+        Train["train_lbfgs.py / train.py / evaluate.py"]
+    end
+
     UI <-->|"Next.js rewrite /api/fly/* -> 127.0.0.1:8765"| Backend
     Backend <-->|"永続 JSONL IPC (stdin/stdout)"| RustCore
+    Tools -->|"学習済み circuit JSON"| RustCore
 ```
 
 ### 役割の厳格な分離
-1. **Stockfish 19 Lite**: 教師データ生成 (`scripts/prepare_teacher.mjs`)、教師解析モード、外部報酬（External Reward）の算出、および評価ベンチマークにのみ使用。**Fly Chess の手番選択には一切使用しない。**
+1. **Stockfish 19 Lite**: 教師データ生成 (`scripts/prepare_teacher.mjs`)、学習、評価ベンチマーク (`scripts/match_stockfish.mjs`) の CLI でのみ使用。対局画面と対局バックエンドには含まれず、**Fly Chess の手番選択や画面表示には一切使用しない。**
 2. **MaleCNS スパイキング神経回路**: チェス局面をエンコードして KC へスパイク刺激を与え、40 ms の LIF シミュレーションを実行し、MBON へのシナプス駆動から合法手スコアを算出する。
 3. **チェスルール層**: Rust 側は `shakmaty`、UI 側は `chess.js`、Python 側は `python-chess` で独立管理し、神経モデル出力を必ず合法手集合でマスクする。
 
@@ -124,9 +127,10 @@ Fly Shogi の構造化 Rademacher コード (`±1.0`, `97 MBON × 4 time_bins = 
 ## 6. モデル・データ管理と通信方式
 
 - **モデル JSON 形式**: Fly Shogi の `Circuit` JSON (`version`, `kc`, `sources`, `mbon`, `edges`, `pres`, `groups`, `gains`, `samples`, `updates`, `code_seed`, `steps`, `time_bins`, `categorical_input`, `kc_input`, `kc_replicas`, `structured_code`) を完全継承し、任意メタデータ（`chess_encoding_version`, `dataset`）を追加。
-- **UI ↔ バックエンド通信**:
-  - `POST /api/fly/think`: FEN + 履歴（+任意モデル指定）を受け、MaleCNS 回路のみで次の一手・候補手スコア・KC/MBON 発火・アトラス活動ビンを返却。
-  - `POST /api/fly/compare`: 同一 FEN に対し未学習モデル（gain=1.0）と学習済みモデルを並列実行して比較結果を返却。
-  - `GET /api/fly/atlas`: MaleCNS soma 座標アトラス JSON を返却。
-  - `GET /api/fly/models`: 利用可能な学習済みモデル・チェックポイント一覧とメタデータを返却。
-  - `POST /api/fly/train/start` / `GET /api/fly/train/status`: 学習ジョブ（教師データ生成 / L-BFGS-B / Dopamine）の起動と進捗監視。
+- **UI ↔ バックエンド通信**（対局に必要な 3 つのみ）:
+  - `POST /api/fly/think`: `{fen, last_move, seed, request_id}` を受け、MaleCNS 回路のみで次の一手を返す。応答には `request_id` のエコー、着手と同じ順位の MBON 読み出し候補、`decision_basis`（`snn_argmax` / `tie_break_lowest_label` / `only_legal_move`）、atlas 順の時間ビン別スパイク数 `brain_activity`、ビン別 KC/MBON/DAN 発火数、MBON 発火数と MBON 駆動ベクトル（デコーダ入力）、シナプスゲイン統計を含む。
+  - `GET /api/fly/atlas`: soma 座標アトラス（`kc` / `mbon` / `dan` / `other` グループ付き）。
+  - `GET /api/fly/info`: コネクトーム・モデル情報。
+- **非同期競合の防止**: UI は着手要求ごとに `request_id = "{gameId}:{ply}"` を付け、`AbortController` で中断できるようにする。再対局・投了時は要求を中断し再生タイマーを破棄、応答の `request_id` が現在の要求と一致しない場合は破棄する。
+- **非合法手の扱い**: Rust 側は合法手のラベルだけを採点するため、SNN の出力は構造上必ず合法手になる。UI 側でも `chess.js` で再検証し、万一適用できない場合は着手せずエラーとして表示する（別エンジンの手に置き換えることはしない）。
+- 学習・教師データ生成・比較は CLI（`train_lbfgs.py`, `train.py`, `evaluate.py`, `fly-chess-demo` の `compare` アクション）で行う。

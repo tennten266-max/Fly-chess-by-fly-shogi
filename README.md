@@ -10,16 +10,16 @@ Fly Shogi が実装した MaleCNS の神経接続グラフ、Leaky Integrate-and
 
 ## UI の出典
 
-盤面 UI・駒の操作性・画面構成・チェス関連ユーティリティは、作者自身の開発リポジトリ [tennten266-max/Chess_review](https://github.com/tennten266-max/Chess_review) のソースコードを移植・再現しています。
+チェス盤の見た目と操作性（ドラッグ＆ドロップ／クリック移動、合法手ハイライト、選択マス・直前手・チェック表示、プロモーションピッカー、座標表示、駒画像、効果音）は、作者自身のリポジトリ [tennten266-max/Chess_review](https://github.com/tennten266-max/Chess_review) の盤面コンポーネントを移植しています。
 
-- ドラッグ＆ドロップおよびクリックによる駒移動、合法手ハイライト、選択マス・直前手・チェック表示、プロモーションピッカー、座標表示、盤面テーマ、効果音、PGN 読込/出力、分岐手順付き棋譜、EvalBar / EvalGraph などの操作性を維持しています。
-- Fly Chess 特有の 5 モードと神経活動可視化は、`Chess_review` のサイドパネルに統合しています。
+Chess_review の解析アプリとしての機能（PGN 読込・出力、評価値、最善手・推奨手、Stockfish 解析画面、棋譜解析）は引き継いでいません。画面構成・配色は Fly Shogi を参考にした Fly Chess 独自の対局画面です。
 
 ## 教師モデル
 
 教師モデルには **Stockfish 19 Lite**（`stockfish@19.0.1`, [nmrugg/stockfish.js](https://github.com/nmrugg/stockfish.js) の `stockfish-19-lite-single.wasm`）を採用しています。
 
-- **役割の厳格な分離**: Stockfish 19 Lite は「教師データの生成」「教師解析モード」「対局時の事後的な外部報酬（External Reward）計算」「定量評価」にのみ使用します。**Fly Chess の手番選択（意思決定）には Stockfish を一切使用しません。**
+- **役割の厳格な分離**: Stockfish 19 Lite は「教師データの生成」「学習」「定量評価・ベンチマーク」の CLI ツールでのみ使用します。対局画面（`web-app/`）と対局用バックエンド（`scripts/serve_demo.py`, `fly-chess-demo`）は Stockfish に一切依存せず、**Fly Chess の着手は MaleCNS 神経回路の出力だけで決まります**。対局中に評価値・推奨手は表示しません。
+- Stockfish パッケージはリポジトリ直下の `package.json`（学習ツール用）にのみ含まれ、`web-app/package.json` には含まれません。
 - MultiPV 候補手の評価値（Mate と Centipawn を厳密に分離処理）から温度付き Softmax で全合法手上の正規化教師確率分布を構築します。
 
 ## アーキテクチャ
@@ -41,16 +41,19 @@ Fly Shogi が実装した MaleCNS の神経接続グラフ、Leaky Integrate-and
 # 1. Python 依存関係の同期
 uv sync
 
-# 2. Web UI 依存関係のインストール（Stockfish 19 Lite WASM も自動コピー）
+# 2. 対局 UI の依存関係（Stockfish は含まない）
 npm --prefix web-app ci
 
-# 3A. 公式 MaleCNS v1.0 データを使う場合（約 1.11 GB）
+# 3. 学習ツールの依存関係（Stockfish 19 Lite, chess.js：教師データ生成・ベンチマーク用）
+npm ci
+
+# 4A. 公式 MaleCNS v1.0 データを使う場合（約 1.11 GB）
 uv run python scripts/download_data.py
 uv run python scripts/prepare_graph.py
 uv run python scripts/prepare_circuit.py --method lbfgs --output work_dir/circuit
 uv run python scripts/prepare_circuit.py --method dopamine --output work_dir/dopamine-circuit
 
-# 3B. 軽量ローカル検証用の合成コネクトーム（synthetic-mb-dev）を使う場合
+# 4B. 軽量ローカル検証用の合成コネクトーム（synthetic-mb-dev）を使う場合
 uv run python scripts/prepare_dev_connectome.py
 ```
 
@@ -59,22 +62,29 @@ uv run python scripts/prepare_dev_connectome.py
 2 つのプロセスを起動します：
 
 ```sh
-# ターミナル 1: Fly Chess MaleCNS バックエンド（ポート 8765）
+# ターミナル 1: Fly Chess SNN バックエンド（ポート 8765、Stockfish 不使用）
 uv run python scripts/serve_demo.py --model work_dir/lbfgs-training/best.json
 
-# ターミナル 2: Chess_review ベース Web UI（ポート 3000）
+# ターミナル 2: 対局画面（ポート 3000）
 npm --prefix web-app run dev
 ```
 
-ブラウザで `http://localhost:3000` を開くと、右パネルの **Fly Chess（脳AI）** タブから以下の 5 モードを利用できます：
+ブラウザで `http://localhost:3000` を開くと、すぐに **人間 vs Fly Chess（SNN）** の対局が始まります。
 
-1. **対局（Fly Chess 対局）**: 人間 vs 学習済み Fly Chess。Stockfish を使わず MaleCNS 神経回路のみで着手し、事後的に Stockfish 19 Lite で算出した External Reward を蜜（Nectar）アニメーションで表示します。
-2. **SF教師（Stockfish 教師モード）**: Stockfish 19 Lite の MultiPV 解析結果と、設定可能な深度・MultiPV 数・温度パラメータによる Softmax 教師確率を確認できます。
-3. **学習（学習モード）**: 教師データ生成・L-BFGS-B 学習・ドーパミン学習を UI から実行・監視できます。
-4. **神経観察（神経活動観察モード）**: MaleCNS の KC / MBON 発火数を 3D 投影キャンバスとメトリクス（発火ニューロン数、KC/MBON 発火、シナプス駆動、候補手スコア）で観察できます。
-5. **前後比較（学習前後の比較モード）**: 未学習モデル（`gain=1.0`）と学習済みモデルを同一局面で並列実行して比較できます。
+- **画面構成**: 左半分が「はえの脳」（神経活動）、右半分がチェス盤です。画面幅が狭い場合は 脳マップ → 盤 → 神経活動の詳細 の順に縦に並びます。
+- **先手・後手**: 対局開始時に 50% の確率で白黒をランダムに割り当てます。人間が黒番のときは、Fly Chess が白番として最初に着手します。
+- **操作ボタン**: `再対局`（進行中でも押せます。進行中の推論は破棄し、白黒を再抽選して新しい対局を始めます）と `投了`（人間の負けとして終了）の 2 つだけです。
+- **終局判定**: チェックメイト、ステイルメイト、3 回同一局面、駒不足、50 手ルール、投了を判定し、終局後は盤を操作できません。
 
-既存の `Chess_review` タブ（`Overview` / `Review` / `Analysis`、PGN 読込・出力、分岐手順、設定）もすべてそのまま動作します。
+### 神経活動の表示（左側）
+
+表示するのは、Fly Chess が着手を決めるために実際に実行した LIF シミュレーションの記録だけです。
+
+1. 人間が着手すると、バックエンドの SNN が推論します。結果が届くまでの間は「SNN シミュレーション実行中… 経過 ms」とだけ表示し、発光アニメーションは出しません。
+2. 結果が届くと、記録されたスパイク数を **時間ビン（10 ms × 4）ごとに** 脳マップ上で再生します（補間や装飾的な点滅はありません）。再生が終わってから、その推論で選ばれた手が盤上に指されます。
+3. その後は、観測窓全体の発火数の合計を表示し続けます。
+
+詳細パネルには、ビン別の KC / MBON / DAN 発火数、発火ニューロン数、入力特徴数、MBON 駆動（デコーダの入力）、MBON 読み出しの候補手と確率、どのように手が決まったか（`snn_argmax` か、全合法手が同点のときの `tie_break_lowest_label` か）、学習方式と変化したシナプス数を表示します。対局中はシナプスゲインを固定しており、ドーパミンパルスは与えません。バックエンドに接続できない場合は、その旨のエラーを表示し、代わりのアニメーションは表示しません。
 
 ## 学習・評価コマンド
 
@@ -116,14 +126,14 @@ node scripts/match_stockfish.mjs --model work_dir/lbfgs-training/best.json --gam
 cargo test --offline
 uv run python -m unittest tests/test_fly_chess.py -v
 node --test tests/test_teacher_chess.mjs tests/brain_timing.test.cjs
-npm --prefix web-app run typecheck
-npm --prefix web-app run test
-npm --prefix web-app run build
+npm --prefix web-app run check   # typecheck + lint + unit tests + build
 ```
+
+`tests/test_fly_chess.py` は SNN 側を UI と独立に検証します（着手 = MBON 読み出し首位、ビン別発火数と合計の一致、atlas 上の描画データと KC/MBON/DAN 発火数の一致、同一入力での決定性、局面による活動の違い、HTTP 往復、対局経路に Stockfish 参照がないこと）。`web-app/tests/unit/` は対局ロジック、テレメトリ検証、UI に解析機能・エンジン呼び出しが残っていないことを検証します。
 
 ## ライセンス
 
 - 本プロジェクトのソースコードは [GPL-3.0-only](LICENSE) でライセンスされています（元の著作権表示は [NOTICE](NOTICE) を参照）。
 - MaleCNS v1.0 データは [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)（FlyEM / HHMI Janelia 等）です。
-- Stockfish 19 Lite (`nmrugg/stockfish.js`) は GPL-3.0 です。
-- 駒画像は GPL-3.0-only 互換の `cburnett`・`merida`（GPLv2+）のみを同梱し、`Chess_review` に含まれていた CC BY-NC-SA 4.0 の `staunty`・`maestro` は非商用条項との非互換を避けるため除外しています。詳細は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) を参照してください。
+- Stockfish 19 Lite (`nmrugg/stockfish.js`) は GPL-3.0 です（学習ツールのみで使用）。
+- 駒画像は GPL-3.0-only 互換の `cburnett`（GPLv2+）のみを同梱しています。詳細は [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) を参照してください。

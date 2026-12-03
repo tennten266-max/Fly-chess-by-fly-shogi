@@ -2,8 +2,6 @@
 
 import { Chess, type Square } from "chess.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
-import type { Classification } from "@/lib/review/types";
-import { ClassificationIcon } from "@/components/ClassificationIcon";
 import {
   arrowPolygon,
   matchPieces,
@@ -33,7 +31,6 @@ export interface BoardProps {
   /** Called when the user attempts an illegal move. */
   onIllegalMove?: () => void;
   arrows?: ArrowSpec[];
-  badge?: { square: Square; type: Classification } | null;
   showCoordinates?: boolean;
   animationMs?: number;
   /** Called on any left pointer down (used to unlock audio). */
@@ -72,7 +69,6 @@ export function Board({
   onMove,
   onIllegalMove,
   arrows = [],
-  badge,
   showCoordinates = true,
   animationMs = 320,
   onUserGesture,
@@ -407,25 +403,6 @@ export function Board({
             );
           })}
         </svg>
-      )}
-
-      {/* Classification badge on the destination square */}
-      {badge && (
-        <div
-          key={`${badge.square}-${badge.type}-${fen}`}
-          className={styles.badge}
-          data-testid="board-badge"
-          data-classification={badge.type}
-          style={(() => {
-            const { x, y } = squareToXY(badge.square, orientation);
-            const size = 12.5 * 0.46;
-            const left = Math.min((x + 1) * 12.5 - size * 0.62, 100 - size * 0.75);
-            const top = Math.max(y * 12.5 - size * 0.38, -size * 0.25);
-            return { left: `${left}%`, top: `${top}%`, width: `${size}%`, height: `${size}%` };
-          })()}
-        >
-          <ClassificationIcon type={badge.type} size={Math.round(sq * 0.46)} />
-        </div>
       )}
 
       {/* Floating dragged piece */}

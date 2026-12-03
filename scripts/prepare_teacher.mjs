@@ -20,7 +20,7 @@ import { buildTeacherDistribution, DEFAULT_TAIL_PENALTY_CP, DEFAULT_TEMPERATURE_
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const require = createRequire(import.meta.url);
-const { Chess } = require(path.join(ROOT, "web-app/node_modules/chess.js"));
+const { Chess } = require(path.join(ROOT, "node_modules/chess.js"));
 
 function parseArgs(argv) {
   const args = {
@@ -89,9 +89,9 @@ function parseInfoLine(line) {
 }
 
 async function createStockfish19Lite(hashMb = 16) {
-  const sfPath = path.join(ROOT, "web-app/node_modules/stockfish/bin/stockfish-19-lite-single.js");
+  const sfPath = path.join(ROOT, "node_modules/stockfish/bin/stockfish-19-lite-single.js");
   if (!fs.existsSync(sfPath)) {
-    throw new Error(`Stockfish 19 Lite build not found at ${sfPath}. Run 'npm --prefix web-app ci' first.`);
+    throw new Error(`Stockfish 19 Lite build not found at ${sfPath}. Run 'npm ci' in the repository root first (training tooling).`);
   }
   const initEngine = require(sfPath);
   const wasmPath = sfPath.replace(/\.js$/, ".wasm");

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const require = createRequire(import.meta.url);
-const { Chess } = require(path.join(ROOT, "web-app/node_modules/chess.js"));
+const { Chess } = require(path.join(ROOT, "node_modules/chess.js"));
 
 // Public-domain 19th/early-20th century games, strictly separated by game_id.
 const GAMES = [

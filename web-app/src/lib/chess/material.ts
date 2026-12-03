@@ -43,23 +43,3 @@ export function materialInfo(fen: string): MaterialInfo {
   };
   return { capturedByWhite: missing("b"), capturedByBlack: missing("w"), balance: wMat - bMat };
 }
-
-/** Splits SAN into an optional piece letter and the rest, e.g. "Nf3" -> { piece: "N", text: "f3" }. */
-export function figurineSan(san: string): { piece: "K" | "Q" | "R" | "B" | "N" | null; text: string } {
-  const first = san[0];
-  if (first === "K" || first === "Q" || first === "R" || first === "B" || first === "N") {
-    return { piece: first, text: san.slice(1) };
-  }
-  return { piece: null, text: san };
-}
-
-export function formatClock(seconds: number | undefined): string | null {
-  if (seconds === undefined) return null;
-  const s = Math.max(0, seconds);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
-  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(Math.floor(sec)).padStart(2, "0")}`;
-  if (s < 20) return `${m}:${sec.toFixed(1).padStart(4, "0")}`;
-  return `${m}:${String(Math.floor(sec)).padStart(2, "0")}`;
-}

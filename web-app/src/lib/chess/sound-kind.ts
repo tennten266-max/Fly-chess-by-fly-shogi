@@ -1,5 +1,3 @@
-import type { MoveRecord } from "./pgn";
-
 export type SoundKind =
   | "move-self"
   | "move-opponent"
@@ -11,11 +9,20 @@ export type SoundKind =
   | "game-end"
   | "illegal";
 
+export interface SoundMoveInfo {
+  color: "w" | "b";
+  isCheck: boolean;
+  isCheckmate: boolean;
+  isCapture: boolean;
+  isCastle: boolean;
+  promotion?: string;
+}
+
 /**
- * Picks the sound for a move, following the same priority Chess.com uses:
+ * Picks the sound for a move (priority from Chess_review):
  * game end > check > promotion > castle > capture > plain move.
  */
-export function soundForMove(move: Pick<MoveRecord, "color" | "isCheck" | "isCheckmate" | "isCapture" | "isCastle" | "promotion">, perspective: "w" | "b"): SoundKind {
+export function soundForMove(move: SoundMoveInfo, perspective: "w" | "b"): SoundKind {
   if (move.isCheckmate) return "game-end";
   if (move.isCheck) return "check";
   if (move.promotion) return "promote";

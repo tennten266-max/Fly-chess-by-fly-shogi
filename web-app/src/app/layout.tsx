@@ -2,13 +2,13 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Chess Review",
-  description: "Personal local chess game review powered by Stockfish",
+  title: "Fly Chess",
+  description: "MaleCNS spiking neural network playing chess, with its recorded neural activity",
   icons: { icon: "/favicon.svg" },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#312e2b",
+  themeColor: "#0b1114",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

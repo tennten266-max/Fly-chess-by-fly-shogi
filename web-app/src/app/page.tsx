@@ -1,5 +1,5 @@
-import { ReviewApp } from "@/components/app/ReviewApp";
+import { FlyChessApp } from "@/components/game/FlyChessApp";
 
 export default function Home() {
-  return <ReviewApp />;
+  return <FlyChessApp />;
 }
